@@ -1,4 +1,4 @@
-# Image to Geometry
+# Image to geometry
 
 An IngeTrazo plugin that converts an image into editable 3D geometry.
 The image is read by colour regions: every colour field becomes its
