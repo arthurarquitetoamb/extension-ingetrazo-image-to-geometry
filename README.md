@@ -79,7 +79,9 @@ usually the fastest honest starting point, and it stays editable.
   fitted side lines so a rectangle corner or an angle cut stays exact
   instead of being chamfered, and curved runs between corners are
   fitted with tangent-continuous cubic Bezier segments, so an arc
-  reads as an arc.
+  reads as an arc. Potrace, developed by Peter Selinger, is a free,
+  open-source tool that runs on multiple platforms and turns raster
+  images into scalable vector artwork.
 - **Intersections come from the image itself.** No meeting shape is
   invented and no form is completed through a crossing: a stroke
   interrupted by another shape ends at their interface, exactly as
