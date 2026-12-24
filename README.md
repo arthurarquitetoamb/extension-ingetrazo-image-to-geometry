@@ -1,4 +1,4 @@
-# Image to geometry
+# Image to Geometry
 
 An IngeTrazo plugin that converts an image into editable 3D geometry.
 The image is read by colour regions: every colour field becomes its
@@ -6,12 +6,13 @@ own extruded solid, painted in its own colour on every face,
 including the lateral walls. A white field, the dark disc inside it
 and the red square inside that are three regions, each with its own
 loops. Islands and holes follow the nesting, so a region inside
-another region's hole is a solid again.
-
-Tested in IngeTrazo 0.6.6.
+another region's hole is a solid again. For gradients and terrain
+images, the displacement can instead follow the brightness as
+terraces, as a spatial TIN grid, or loop to loop inside that grid.
 
 <img width="3840" height="2716" alt="im_ge" src="https://github.com/user-attachments/assets/6b406dad-8c6a-4910-b3df-e46e5d480b99" />
 
+Tested in IngeTrazo 0.6.6.
 
 ## Why vectorize a document into geometry?
 
@@ -79,9 +80,7 @@ usually the fastest honest starting point, and it stays editable.
   fitted side lines so a rectangle corner or an angle cut stays exact
   instead of being chamfered, and curved runs between corners are
   fitted with tangent-continuous cubic Bezier segments, so an arc
-  reads as an arc. Potrace, developed by Peter Selinger, is a free,
-  open-source tool that runs on multiple platforms and turns raster
-  images into scalable vector artwork.
+  reads as an arc.
 - **Intersections come from the image itself.** No meeting shape is
   invented and no form is completed through a crossing: a stroke
   interrupted by another shape ends at their interface, exactly as
@@ -105,6 +104,45 @@ it, neither side clipped or compressed. Every element keeps its
 base on the same common datum and its lateral walls extend from that
 base up to its displaced top, so nothing floats and there is no gap
 under a raised terrace. **Invert** reverses the reading.
+
+### Displacement transition: Steps, TIN and Loop to loop
+
+**Displacement transition** chooses how the displaced top passes
+from one brightness level to the next:
+
+- **Steps (terraces)** - the standard reading above. Each colour
+  band keeps a flat top at its own level, and the change of level
+  happens in the lateral wall between bands, like terrain terraces
+  or layered material. Colour distinctions sets how many terraces
+  a gradient is split into.
+- **TIN (spatial grid)** - the image is read on a regular spatial
+  grid instead of by colour bands. Every grid node is a vertex at
+  the displaced height of the brightness read at that node, and
+  each grid cell is two triangles on the same diagonal, with
+  neighbouring cells sharing their vertices. The result is one
+  continuous triangulated surface - a triangulated irregular
+  network in the terrain sense, here on a regular grid - with no
+  flat plateau and no inset. It suits smooth gradients and
+  elevation images where the surface should slope rather than step.
+- **Loop to loop** - the same spatial grid, read loop by loop
+  inside each cell. Every cell loop is fixed at a 50% inset, which
+  collapses the loop to the cell centre point at the displaced
+  height of the cell brightness: the flat top of the cell shrinks
+  to that point, so the flat seam between cells disappears and
+  each cell becomes a pyramid apex joined to its neighbours in one
+  continuous, seam-free grid skin. There is no inset control to
+  set - 50% is the value at which the seam vanishes, so it is
+  fixed. Compared with the TIN, whose vertices sit on the grid
+  nodes, Loop to loop puts one apex per cell, so the surface
+  carries the cell reading instead of the node reading.
+
+**TIN / loop grid cells** sets the grid density for the TIN and
+Loop to loop transitions: cells across the image width, 48 by
+default, from 2 to 400. More cells follow the gradient closer and
+create more faces; fewer cells read the relief in larger facets.
+The control is enabled only in those two transitions. Height
+scale, Base thickness, Midlevel and Invert mean the same in all
+three transitions, and every face keeps its reference colour.
 
 With the option off, no displacement happens at all: every element
 has the same height, base on the datum and top exactly at the Base
@@ -144,6 +182,12 @@ thickness, whatever its brightness.
   colours for gradients and tonal images.
 - **Loop simplify** - how much the traced boundary points are thinned.
 - **Displace by brightness** and **Invert** - see Displacement above.
+- **Displacement transition** - Steps (terraces), TIN (spatial
+  grid) or Loop to loop; see Displacement above. The Loop to loop
+  inset is fixed at 50%, so no seam remains and no inset control
+  appears.
+- **TIN / loop grid cells** - grid cells across the image width in
+  the TIN and Loop to loop transitions, 48 by default (2 to 400).
 - **Save one group per colour region** - creates a separate group for
   each colour region instead of one group holding them all, which
   makes regions easy to select, hide, recolour or move apart.
@@ -156,7 +200,12 @@ thickness, whatever its brightness.
    inserted image, select that image first.
 2. Set the resolution, width, height scale, base thickness and
    colour controls. For a gradient or terrain, set Colour
-   distinctions to the number of bands wanted.
+   distinctions to the number of bands wanted, and choose the
+   Displacement transition: Steps for terraces, TIN for a
+   triangulated spatial grid surface, or Loop to loop for the
+   seam-free grid skin of cell apexes. In the TIN and Loop to loop
+   transitions, set TIN / loop grid cells to the grid density
+   wanted.
 3. Click **Create geometry**. The result can be printed, sectioned
    or edited like any other object.
 
@@ -170,7 +219,10 @@ thickness, whatever its brightness.
 - If two shades that should be one field split apart, raise Colour
   tolerance; if distinct fields merge, lower it.
 - For terrain, a grayscale elevation image reads most directly:
-  white high, black low, with displacement on.
+  white high, black low, with displacement on. Steps gives contour
+  terraces, TIN gives a sloped triangulated surface, and Loop to
+  loop gives a seam-free skin with one apex per grid cell; raise
+  TIN / loop grid cells for finer relief.
 
 ## Installation
 
