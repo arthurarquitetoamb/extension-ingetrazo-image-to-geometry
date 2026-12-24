@@ -151,11 +151,11 @@ How to use
    walls extend to the displaced tops, white above
    the Midlevel and black below it, so the result
    reads as joined terraces with nothing floating.
-   "Displacement transition" has two spatial
+   "Displacement transition" has three spatial
    alternatives to the terraces. TIN (spatial grid)
-   reads the image on a regular grid (TIN / loop grid
-   cells across the width): every grid node is a
-   vertex at the displaced height of its brightness
+   reads the image on a regular grid (TIN / loop /
+   contour grid cells across the width, 300 by
+   default): every grid node is a vertex at the displaced height of its brightness
    and each cell is two triangles on the same
    diagonal, a triangulated surface with no plateau
    and no inset. Loop to loop works inside the same
@@ -164,7 +164,12 @@ How to use
    displaced height of the cell brightness, so the
    flat seam disappears and each cell is a pyramid
    apex joined to its neighbours, one continuous
-   grid skin.
+   grid skin. Contour curves reads iso-brightness
+   contour loops at the chosen number of levels on
+   the same grid and skins the band between each
+   successive pair of contour loops, so the relief
+   rises curve by curve; the highest band caps the
+   top and walls drop to the common base.
 3. Optionally tick "Save one group per colour region"
    to create a separate Group for each colour region
    instead of one Group holding them all.
@@ -3879,7 +3884,7 @@ def _group_faces_by_colour(faces):
 def _tin_grid_faces(samples, cols, rows, width, depth,
                     height_scale, base_thickness,
                     invert, midlevel, labels=None,
-                    grid_cells=48):
+                    grid_cells=300):
     """Spatial TIN on a regular grid.
 
     Every grid node is a vertex whose height is the
@@ -3971,7 +3976,7 @@ def _tin_grid_faces(samples, cols, rows, width, depth,
 def _loop_to_loop_faces(samples, cols, rows, width, depth,
                         height_scale, base_thickness,
                         invert, midlevel, labels=None,
-                        grid_cells=48):
+                        grid_cells=300):
     """Loop to loop inside the grid, like the TIN.
 
     The image is read on the same regular spatial grid
@@ -4154,6 +4159,273 @@ def _loop_to_loop_faces(samples, cols, rows, width, depth,
                       base_colour))
         return _group_faces_by_colour(faces), len(loops)
 
+def _contour_curve_faces(samples, cols, rows, width, depth,
+                         height_scale, base_thickness,
+                         invert, midlevel, labels=None,
+                         grid_cells=300, contour_levels=8):
+    """Transition between iso-brightness contour curves.
+
+    The image is read on the same regular spatial grid
+    as the TIN. Contour loops are the iso-brightness
+    curves at ``contour_levels`` thresholds spread over
+    the brightness span present, located by linear
+    interpolation on the grid edges (marching squares).
+    Each grid cell is clipped by every threshold, so
+    the cell is partitioned into bands, and each band
+    is triangulated with its vertices standing at the
+    displaced height of their own brightness: vertices
+    on a contour curve stand exactly at that level's
+    height, and the skin of each band joins one
+    contour loop to the next with no gap and no
+    terrace step. The highest band caps the top,
+    outer walls drop to the common base, and a base
+    cap closes the solid. Returns
+    (grouped_faces, contour_count), the number of
+    contour curves (closed loops and border-to-border
+    curves alike) found across all levels.
+    """
+    gx, gy, colours, values, present = _grid_nodes(
+        samples, cols, rows, grid_cells, invert, labels)
+    flat = [values[j][i] for j in range(gy + 1)
+            for i in range(gx + 1) if present[j][i]]
+    if not flat:
+        raise ValueError("No colour regions at this tolerance. Adjust "
+                         "the colour tolerance.")
+    low, high = min(flat), max(flat)
+    value_range = (low, high)
+    levels = max(1, min(256, int(contour_levels)))
+    if high - low > EPS:
+        thresholds = [low + (high - low) * k / (levels + 1)
+                      for k in range(1, levels + 1)]
+    else:
+        thresholds = []
+    bounds = [low] + thresholds + [high]
+
+    def cell_present(i, j):
+        return (0 <= i < gx and 0 <= j < gy
+                and all((present[j][i], present[j][i + 1],
+                         present[j + 1][i + 1],
+                         present[j + 1][i])))
+
+    def model_point(gx_coord, gy_coord, value):
+        return (-width / 2.0 + gx_coord / gx * width,
+                depth / 2.0 - gy_coord / gy * depth,
+                displaced_height(value, height_scale,
+                                 base_thickness, True,
+                                 midlevel,
+                                 value_range=value_range))
+
+    def colour_at(gx_coord, gy_coord):
+        # Bilinear reference colour at grid coordinates,
+        # so every band face keeps the image colour
+        # where it stands.
+        c0 = max(0, min(gx - 1, int(gx_coord))) if gx else 0
+        r0 = max(0, min(gy - 1, int(gy_coord))) if gy else 0
+        fx = max(0.0, min(1.0, gx_coord - c0))
+        fy = max(0.0, min(1.0, gy_coord - r0))
+        c1 = min(gx, c0 + 1)
+        r1 = min(gy, r0 + 1)
+        return tuple(
+            colours[r0][c0][channel] * (1 - fx) * (1 - fy)
+            + colours[r0][c1][channel] * fx * (1 - fy)
+            + colours[r1][c0][channel] * (1 - fx) * fy
+            + colours[r1][c1][channel] * fx * fy
+            for channel in range(3))
+
+    def clip_band(polygon, band_low, band_high):
+        # Sutherland-Hodgman against the two iso-value
+        # half planes. Vertices are (gx, gy, value);
+        # crossings are interpolated on the cell edges,
+        # which is where the contour curve passes.
+        def clip(poly, limit, keep_above):
+            if not poly:
+                return poly
+            out = []
+            for index, current in enumerate(poly):
+                previous = poly[index - 1]
+                cur_in = (current[2] >= limit - EPS
+                          if keep_above
+                          else current[2] <= limit + EPS)
+                prev_in = (previous[2] >= limit - EPS
+                           if keep_above
+                           else previous[2] <= limit + EPS)
+                if cur_in != prev_in:
+                    span = current[2] - previous[2]
+                    t = ((limit - previous[2]) / span
+                         if abs(span) > EPS else 0.5)
+                    t = max(0.0, min(1.0, t))
+                    out.append((
+                        previous[0] + (current[0]
+                                       - previous[0]) * t,
+                        previous[1] + (current[1]
+                                       - previous[1]) * t,
+                        limit))
+                if cur_in:
+                    out.append(current)
+            return out
+        return clip(clip(polygon, band_low, True),
+                    band_high, False)
+
+    faces = []
+    for j in range(gy):
+        for i in range(gx):
+            if not cell_present(i, j):
+                continue
+            # Counter-clockwise in model XY: image
+            # top-left, bottom-left, bottom-right,
+            # top-right (model y falls as j grows).
+            polygon = [(i, j, values[j][i]),
+                       (i, j + 1, values[j + 1][i]),
+                       (i + 1, j + 1, values[j + 1][i + 1]),
+                       (i + 1, j, values[j][i + 1])]
+            for band in range(len(bounds) - 1):
+                piece = clip_band(polygon, bounds[band],
+                                  bounds[band + 1])
+                # Drop repeated vertices the clipping
+                # leaves on a threshold corner.
+                clean = []
+                for point in piece:
+                    if (not clean
+                            or abs(point[0] - clean[-1][0]) > 1e-9
+                            or abs(point[1] - clean[-1][1]) > 1e-9):
+                        clean.append(point)
+                if (len(clean) > 1
+                        and abs(clean[0][0] - clean[-1][0]) <= 1e-9
+                        and abs(clean[0][1] - clean[-1][1]) <= 1e-9):
+                    clean.pop()
+                if len(clean) < 3:
+                    continue
+                points = [model_point(x, y, value)
+                          for x, y, value in clean]
+                if abs(_signed_area(
+                        [(pt[0], pt[1]) for pt in points])) < 1e-12:
+                    continue
+                colour = colour_at(
+                    sum(pt[0] for pt in clean) / len(clean),
+                    sum(pt[1] for pt in clean) / len(clean))
+                for tri in _triangulate_polygon(
+                        [(pt[0], pt[1]) for pt in points]):
+                    triangle = [points[tri[0]], points[tri[1]],
+                                points[tri[2]]]
+                    area2 = ((triangle[1][0] - triangle[0][0])
+                             * (triangle[2][1] - triangle[0][1])
+                             - (triangle[1][1] - triangle[0][1])
+                             * (triangle[2][0] - triangle[0][0]))
+                    if abs(area2) < 1e-12:
+                        continue
+                    if area2 < 0:
+                        triangle[1], triangle[2] = (
+                            triangle[2], triangle[1])
+                    faces.append((triangle, colour))
+    if not faces:
+        raise ValueError("No colour regions at this tolerance. Adjust "
+                         "the colour tolerance.")
+
+    # Count the contour curves themselves: marching
+    # squares segments per threshold, chained by their
+    # shared edge crossings into closed loops and
+    # border-to-border curves.
+    contour_count = 0
+    for threshold in thresholds:
+        segments = []
+        for j in range(gy):
+            for i in range(gx):
+                if not cell_present(i, j):
+                    continue
+                corners = [(i, j, values[j][i]),
+                           (i + 1, j, values[j][i + 1]),
+                           (i + 1, j + 1,
+                            values[j + 1][i + 1]),
+                           (i, j + 1, values[j + 1][i])]
+                crossings = []
+                for index in range(4):
+                    a = corners[index]
+                    b = corners[(index + 1) % 4]
+                    # A node exactly on the threshold
+                    # counts as inside, so the curve
+                    # passes through it instead of
+                    # breaking into open pieces there.
+                    if (a[2] >= threshold) != (
+                            b[2] >= threshold):
+                        t = ((threshold - a[2])
+                             / (b[2] - a[2]))
+                        point = (
+                            a[0] + (b[0] - a[0]) * t,
+                            a[1] + (b[1] - a[1]) * t)
+                        if all(abs(point[0] - other[0]) > 1e-9
+                               or abs(point[1] - other[1]) > 1e-9
+                               for other in crossings):
+                            crossings.append(point)
+                if len(crossings) == 2:
+                    segments.append(tuple(crossings))
+                elif len(crossings) == 4:
+                    segments.append((crossings[0],
+                                     crossings[1]))
+                    segments.append((crossings[2],
+                                     crossings[3]))
+        # Chain segments into curves by shared endpoints.
+        def key(point):
+            return (round(point[0], 7), round(point[1], 7))
+        adjacency = {}
+        for index, (a, b) in enumerate(segments):
+            adjacency.setdefault(key(a), []).append(index)
+            adjacency.setdefault(key(b), []).append(index)
+        used = [False] * len(segments)
+        for index in range(len(segments)):
+            if used[index]:
+                continue
+            contour_count += 1
+            stack = [index]
+            used[index] = True
+            while stack:
+                current = stack.pop()
+                for point in segments[current]:
+                    for other in adjacency.get(key(point), []):
+                        if not used[other]:
+                            used[other] = True
+                            stack.append(other)
+
+    # Outer walls where a present cell meets absence
+    # or the image border, down to the common base;
+    # the top skin above is the cap, and the base cap
+    # below closes the solid.
+    nodes = [[model_point(i, j, values[j][i])
+              for i in range(gx + 1)] for j in range(gy + 1)]
+    for j in range(gy):
+        for i in range(gx):
+            if not cell_present(i, j):
+                continue
+            edges = [((i, j), (i + 1, j), (i, j - 1)),
+                     ((i + 1, j), (i + 1, j + 1), (i + 1, j)),
+                     ((i + 1, j + 1), (i, j + 1), (i, j + 1)),
+                     ((i, j + 1), (i, j), (i - 1, j))]
+            for (ci0, rj0), (ci1, rj1), neighbour in edges:
+                if cell_present(*neighbour):
+                    continue
+                top0 = nodes[rj0][ci0]
+                top1 = nodes[rj1][ci1]
+                colour = tuple(
+                    (colours[rj0][ci0][channel]
+                     + colours[rj1][ci1][channel]) / 2.0
+                    for channel in range(3))
+                faces.append(([(top0[0], top0[1], 0.0),
+                               (top1[0], top1[1], 0.0),
+                               top1, top0], colour))
+    present_count = len(flat)
+    base_colour = tuple(
+        sum(colours[j][i][channel]
+            for j in range(gy + 1) for i in range(gx + 1)
+            if present[j][i]) / present_count
+        for channel in range(3))
+    faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
+                   (width / 2.0, -depth / 2.0, 0.0),
+                   (width / 2.0, depth / 2.0, 0.0),
+                   (-width / 2.0, depth / 2.0, 0.0)],
+                  base_colour))
+    return _group_faces_by_colour(faces), contour_count
+
+
+
 def build_colour_region_faces(samples, cols, rows, width,
                               height_scale, base_thickness,
                               tolerance=0.25, invert=False,
@@ -4163,7 +4435,8 @@ def build_colour_region_faces(samples, cols, rows, width,
                               displacement=False,
                               midlevel=0.5,
                               transition="steps",
-                              grid_cells=48):
+                              grid_cells=300,
+                              contour_levels=8):
     """One extruded solid per colour region of the image.
 
     Every colour field - white ground, black disc, red
@@ -4235,10 +4508,13 @@ def build_colour_region_faces(samples, cols, rows, width,
                              colours=colours),
         cols, rows, samples=samples, colours=colours)
 
-    if displacement and transition in ("tin", "loops"):
-        builder = (_tin_grid_faces if transition == "tin"
-                   else _loop_to_loop_faces)
-        extra = {}
+    if displacement and transition in (
+            "tin", "loops", "contours"):
+        builder = {"tin": _tin_grid_faces,
+                   "loops": _loop_to_loop_faces,
+                   "contours": _contour_curve_faces}[transition]
+        extra = ({"contour_levels": contour_levels}
+                 if transition == "contours" else {})
         grouped_faces, cell_count = builder(
             samples, cols, rows, width, depth,
             height_scale, base_thickness, invert,
@@ -4876,7 +5152,7 @@ def create_geometry(scene, source, resolution, width,
                     separate_groups=False, max_colours=0,
                     displacement=False, midlevel=0.5,
                     transition="steps",
-                    grid_cells=48):
+                    grid_cells=300, contour_levels=8):
     """Build colour-region geometry in the scene.
 
     ``source`` is an image file path or a captured QImage.
@@ -4909,7 +5185,8 @@ def create_geometry(scene, source, resolution, width,
         grouped=True, max_colours=max_colours,
         displacement=displacement, midlevel=midlevel,
         transition=transition,
-        grid_cells=grid_cells)
+        grid_cells=grid_cells,
+        contour_levels=contour_levels)
     if separate_groups:
         units = grouped_faces
     else:
@@ -5057,6 +5334,8 @@ class ImageToGeometryPanel(QWidget):
         self.transition.addItem("Steps (terraces)", "steps")
         self.transition.addItem("TIN (spatial grid)", "tin")
         self.transition.addItem("Loop to loop", "loops")
+        self.transition.addItem(
+            "Contour curves", "contours")
         self.transition.setToolTip(
             "Steps keeps each colour band as a flat "
             "terrace. TIN reads the image on a regular "
@@ -5067,20 +5346,37 @@ class ImageToGeometryPanel(QWidget):
             "every grid cell loop to its centre point "
             "at the cell height (fixed 50% inset, no "
             "flat seam) and joins each apex to its "
-            "neighbours.")
+            "neighbours. Contour curves skins the "
+            "band between successive iso-brightness "
+            "contour loops at the chosen number of "
+            "levels, rising curve by curve.")
         form.addRow("Displacement transition",
                     self.transition)
         self.grid_cells = QSpinBox()
         self.grid_cells.setRange(2, 400)
         self.grid_cells.setSingleStep(4)
-        self.grid_cells.setValue(48)
+        self.grid_cells.setValue(300)
         self.grid_cells.setToolTip(
-            "Grid cells across the image width in TIN "
-            "and Loop to loop modes. More cells follow "
-            "the gradient closer and make more faces.")
+            "Grid cells across the image width in TIN, "
+            "Loop to loop and Contour curves modes, "
+            "300 by default. More cells follow the "
+            "gradient closer "
+            "and make more faces.")
         self.grid_cells.setEnabled(False)
-        form.addRow("TIN / loop grid cells",
+        form.addRow("TIN / loop / contour grid cells",
                     self.grid_cells)
+        self.contour_levels = QSpinBox()
+        self.contour_levels.setRange(1, 64)
+        self.contour_levels.setSingleStep(1)
+        self.contour_levels.setValue(8)
+        self.contour_levels.setToolTip(
+            "Number of iso-brightness contour curves "
+            "between the darkest and brightest colour "
+            "present. More levels make the transition "
+            "between curves finer and make more faces.")
+        self.contour_levels.setEnabled(False)
+        form.addRow("Contour levels",
+                    self.contour_levels)
         self.transition.currentIndexChanged.connect(
             lambda _i: self._sync_transition_controls())
         self.threshold = QDoubleSpinBox()
@@ -5159,7 +5455,9 @@ class ImageToGeometryPanel(QWidget):
         mode = self.transition.currentData()
         on = self.displacement.isChecked()
         self.grid_cells.setEnabled(
-            on and mode in ("tin", "loops"))
+            on and mode in ("tin", "loops", "contours"))
+        self.contour_levels.setEnabled(
+            on and mode == "contours")
 
     def _scene(self):
         app = self._app
@@ -5265,7 +5563,8 @@ class ImageToGeometryPanel(QWidget):
                     self.displacement.isChecked()),
                 midlevel=self.midlevel.value(),
                 transition=self.transition.currentData(),
-                grid_cells=self.grid_cells.value())
+                grid_cells=self.grid_cells.value(),
+                contour_levels=self.contour_levels.value())
             self._last_result = results
             elapsed = time.time() - start
             try:
