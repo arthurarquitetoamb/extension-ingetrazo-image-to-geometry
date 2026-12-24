@@ -151,6 +151,20 @@ How to use
    walls extend to the displaced tops, white above
    the Midlevel and black below it, so the result
    reads as joined terraces with nothing floating.
+   "Displacement transition" has two spatial
+   alternatives to the terraces. TIN (spatial grid)
+   reads the image on a regular grid (TIN / loop grid
+   cells across the width): every grid node is a
+   vertex at the displaced height of its brightness
+   and each cell is two triangles on the same
+   diagonal, a triangulated surface with no plateau
+   and no inset. Loop to loop works inside the same
+   grid: every cell loop is fixed at a 50% inset,
+   collapsed to the cell centre point at the
+   displaced height of the cell brightness, so the
+   flat seam disappears and each cell is a pyramid
+   apex joined to its neighbours, one continuous
+   grid skin.
 3. Optionally tick "Save one group per colour region"
    to create a separate Group for each colour region
    instead of one Group holding them all.
@@ -167,7 +181,7 @@ import traceback
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QVector3D
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFileDialog,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
     QFormLayout,
     QLabel, QMessageBox, QSpinBox, QPushButton, QVBoxLayout,
     QWidget,
@@ -3701,6 +3715,445 @@ def _image_region_loops(labels, colour_count, cols, rows,
     return per_colour
 
 
+def _triangulate_polygon(points):
+    """Ear-clip a simple polygon into index triples."""
+    n = len(points)
+    if n < 3:
+        return []
+    if n == 3:
+        return [(0, 1, 2)]
+    order = list(range(n))
+    if _signed_area(points) < 0:
+        order.reverse()
+    def cross(a, b, c):
+        return ((b[0]-a[0])*(c[1]-a[1])
+                - (b[1]-a[1])*(c[0]-a[0]))
+    def inside(p, a, b, c):
+        return (cross(a,b,p) > EPS and cross(b,c,p) > EPS
+                and cross(c,a,p) > EPS)
+    tris = []
+    guard = 0
+    while len(order) > 3 and guard < n*n*4:
+        guard += 1
+        clipped = False
+        for i in range(len(order)):
+            ia, ib, ic = (order[i-1], order[i],
+                          order[(i+1) % len(order)])
+            a, b, c = points[ia], points[ib], points[ic]
+            if cross(a, b, c) <= EPS:
+                continue
+            if any(inside(points[j], a, b, c)
+                   for j in order
+                   if j not in (ia, ib, ic)):
+                continue
+            tris.append((ia, ib, ic))
+            del order[i]
+            clipped = True
+            break
+        if not clipped:
+            break
+    if len(order) == 3:
+        tris.append(tuple(order))
+    elif len(order) > 3:
+        for i in range(1, len(order)-1):
+            tris.append((order[0], order[i], order[i+1]))
+    return tris
+
+
+def _brightness_field(samples, cols, rows, invert,
+                      smoothing=0):
+    """Brightness grid, optionally box-blurred."""
+    field = []
+    for r in range(rows+1):
+        row = []
+        for c in range(cols+1):
+            value = brightness(samples[r][c])
+            row.append(1.0-value if invert else value)
+        field.append(row)
+    radius = max(0, int(round(smoothing)))
+    for _ in range(radius):
+        blurred = [list(row) for row in field]
+        for r in range(rows+1):
+            for c in range(cols+1):
+                total = count = 0
+                for rr in (r-1, r, r+1):
+                    if 0 <= rr <= rows:
+                        for cc in (c-1, c, c+1):
+                            if 0 <= cc <= cols:
+                                total += field[rr][cc]
+                                count += 1
+                blurred[r][c] = total/count
+        field = blurred
+    return field
+
+
+def _field_value(field, cols, rows, gx, gy):
+    """Bilinear brightness at grid coordinates."""
+    gx = max(0.0, min(float(cols), gx))
+    gy = max(0.0, min(float(rows), gy))
+    c0 = min(cols-1, int(gx)) if cols else 0
+    r0 = min(rows-1, int(gy)) if rows else 0
+    fx = gx-c0 if cols else 0.0
+    fy = gy-r0 if rows else 0.0
+    c1 = min(cols, c0+1); r1 = min(rows, r0+1)
+    return (field[r0][c0]*(1-fx)*(1-fy)
+            + field[r0][c1]*fx*(1-fy)
+            + field[r1][c0]*(1-fx)*fy
+            + field[r1][c1]*fx*fy)
+
+
+
+
+def _grid_nodes(samples, cols, rows, grid_cells, invert,
+                labels=None):
+    """Node colours/brightness on a regular spatial grid.
+
+    Returns (gx, gy, colours, values, present): colours and
+    values are (gy+1) x (gx+1) node grids sampled bilinearly
+    from the image samples, so a TIN vertex or a contour
+    loop point reads the image where it stands.
+    """
+    gx = max(1, min(int(grid_cells), cols))
+    gy = max(1, min(rows, round(gx * rows / cols))) if cols else 1
+    colours = []
+    values = []
+    present = []
+    for j in range(gy + 1):
+        crow = []
+        vrow = []
+        prow = []
+        gy_coord = j * rows / gy
+        for i in range(gx + 1):
+            gx_coord = i * cols / gx
+            c0 = min(cols - 1, int(gx_coord)) if cols else 0
+            r0 = min(rows - 1, int(gy_coord)) if rows else 0
+            fx = gx_coord - c0 if cols else 0.0
+            fy = gy_coord - r0 if rows else 0.0
+            c1 = min(cols, c0 + 1)
+            r1 = min(rows, r0 + 1)
+            colour = []
+            for channel in range(3):
+                colour.append(
+                    samples[r0][c0][channel] * (1 - fx) * (1 - fy)
+                    + samples[r0][c1][channel] * fx * (1 - fy)
+                    + samples[r1][c0][channel] * (1 - fx) * fy
+                    + samples[r1][c1][channel] * fx * fy)
+            alpha = (samples[r0][c0][3] * (1 - fx) * (1 - fy)
+                     + samples[r0][c1][3] * fx * (1 - fy)
+                     + samples[r1][c0][3] * (1 - fx) * fy
+                     + samples[r1][c1][3] * fx * fy)
+            ok = alpha >= 0.05
+            if labels is not None:
+                nearest_c = max(0, min(cols, round(gx_coord)))
+                nearest_r = max(0, min(rows, round(gy_coord)))
+                ok = ok and labels[nearest_r][nearest_c] >= 0
+            value = brightness(tuple(colour) + (1.0,))
+            if invert:
+                value = 1.0 - value
+            crow.append(tuple(colour))
+            vrow.append(value)
+            prow.append(ok)
+        colours.append(crow)
+        values.append(vrow)
+        present.append(prow)
+    return gx, gy, colours, values, present
+
+
+def _node_point(i, j, gx, gy, width, depth, z):
+    return (-width / 2.0 + i * width / gx,
+            depth / 2.0 - j * depth / gy, z)
+
+
+def _group_faces_by_colour(faces):
+    grouped = {}
+    order = []
+    for points, colour in faces:
+        key = tuple(round(channel, 3) for channel in colour)
+        if key not in grouped:
+            grouped[key] = (colour, [])
+            order.append(key)
+        grouped[key][1].append((points, colour))
+    return [grouped[key] for key in order]
+
+
+def _tin_grid_faces(samples, cols, rows, width, depth,
+                    height_scale, base_thickness,
+                    invert, midlevel, labels=None,
+                    grid_cells=48):
+    """Spatial TIN on a regular grid.
+
+    Every grid node is a vertex whose height is the
+    displaced brightness read at that node; each cell is
+    two triangles on the same diagonal, so the surface is
+    a true triangulated irregular network in plan-regular
+    form: no plateau, no inset, no skirt. Neighbouring
+    cells share the exact node vertices, so the TIN is
+    continuous. Outer walls drop to the common base.
+    Returns (grouped_faces, triangle_count).
+    """
+    gx, gy, colours, values, present = _grid_nodes(
+        samples, cols, rows, grid_cells, invert, labels)
+    flat = [values[j][i] for j in range(gy + 1)
+            for i in range(gx + 1) if present[j][i]]
+    if not flat:
+        raise ValueError("No colour regions at this tolerance. Adjust "
+                         "the colour tolerance.")
+    value_range = (min(flat), max(flat))
+    nodes = [[_node_point(
+        i, j, gx, gy, width, depth,
+        displaced_height(values[j][i], height_scale,
+                         base_thickness, True, midlevel,
+                         value_range=value_range))
+        for i in range(gx + 1)] for j in range(gy + 1)]
+    faces = []
+    triangles = 0
+    for j in range(gy):
+        for i in range(gx):
+            if not all((present[j][i], present[j][i + 1],
+                        present[j + 1][i + 1],
+                        present[j + 1][i])):
+                continue
+            a = nodes[j][i]
+            b = nodes[j][i + 1]
+            c = nodes[j + 1][i + 1]
+            d = nodes[j + 1][i]
+            # Same diagonal (a-c) in every cell.
+            for tri, corners in (
+                    ((a, c, b), ((j, i), (j + 1, i + 1), (j, i + 1))),
+                    ((a, d, c), ((j, i), (j + 1, i),
+                                 (j + 1, i + 1)))):
+                colour = tuple(
+                    sum(colours[r][cc][channel]
+                        for r, cc in corners) / 3.0
+                    for channel in range(3))
+                faces.append((list(tri), colour))
+                triangles += 1
+    # Outer walls where a present cell meets absence or
+    # the image border, down to the common base.
+    def cell_present(i, j):
+        return (0 <= i < gx and 0 <= j < gy
+                and all((present[j][i], present[j][i + 1],
+                         present[j + 1][i + 1],
+                         present[j + 1][i])))
+    for j in range(gy):
+        for i in range(gx):
+            if not cell_present(i, j):
+                continue
+            edges = [((i, j), (i + 1, j), (i, j - 1)),
+                     ((i + 1, j), (i + 1, j + 1), (i + 1, j)),
+                     ((i + 1, j + 1), (i, j + 1), (i, j + 1)),
+                     ((i, j + 1), (i, j), (i - 1, j))]
+            for (ci0, rj0), (ci1, rj1), neighbour in edges:
+                if cell_present(*neighbour):
+                    continue
+                top0 = nodes[rj0][ci0]
+                top1 = nodes[rj1][ci1]
+                colour = tuple(
+                    (colours[rj0][ci0][channel]
+                     + colours[rj1][ci1][channel]) / 2.0
+                    for channel in range(3))
+                faces.append(([(top0[0], top0[1], 0.0),
+                               (top1[0], top1[1], 0.0),
+                               top1, top0], colour))
+    base_colour = tuple(
+        sum(colours[j][i][channel]
+            for j in range(gy + 1) for i in range(gx + 1)
+            if present[j][i]) / len(flat)
+        for channel in range(3))
+    faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
+                   (width / 2.0, -depth / 2.0, 0.0),
+                   (width / 2.0, depth / 2.0, 0.0),
+                   (-width / 2.0, depth / 2.0, 0.0)],
+                  base_colour))
+    return _group_faces_by_colour(faces), triangles
+
+
+def _loop_to_loop_faces(samples, cols, rows, width, depth,
+                        height_scale, base_thickness,
+                        invert, midlevel, labels=None,
+                        grid_cells=48):
+    """Loop to loop inside the grid, like the TIN.
+
+    The image is read on the same regular spatial grid
+    as the TIN. Every grid cell loop is fixed at a
+    50% inset: collapsed to the cell centre point at
+    the displaced height of the cell mean brightness,
+    so the flat seam disappears and each cell is a
+    pyramid apex. Apexes join around interior grid
+    nodes and to the image boundary, walls drop to
+    the common base, and the surface is one continuous
+    regular-grid skin: loop to loop, cell by cell,
+    with no global contour reading. Returns
+    (grouped_faces, loop_count), one loop per present
+    cell.
+    """
+    gx, gy, colours, values, present = _grid_nodes(
+        samples, cols, rows, grid_cells, invert, labels)
+    flat = [values[j][i] for j in range(gy + 1)
+            for i in range(gx + 1) if present[j][i]]
+    if not flat:
+        raise ValueError("No colour regions at this tolerance. Adjust "
+                         "the colour tolerance.")
+    value_range = (min(flat), max(flat))
+    inset = 0.50  # fixed: loop collapses to cell centre
+    cell_w = width / gx
+    cell_d = depth / gy
+
+    def cell_present(i, j):
+        return (0 <= i < gx and 0 <= j < gy
+                and all((present[j][i], present[j][i + 1],
+                         present[j + 1][i + 1],
+                         present[j + 1][i])))
+
+    # One loop per cell: corners counter-clockwise from
+    # above, starting at the top-left (image) corner:
+    # 0 top-left, 1 top-right, 2 bottom-right,
+    # 3 bottom-left in image rows, which is clockwise
+    # in model XY because y falls as j grows; the cap
+    # below reverses it. Sides: 0 top (0-1), 1 right
+    # (1-2), 2 bottom (2-3), 3 left (3-0).
+    loops = {}
+    cell_colour = {}
+    for j in range(gy):
+        for i in range(gx):
+            if not cell_present(i, j):
+                continue
+            corners = ((j, i), (j, i + 1),
+                       (j + 1, i + 1), (j + 1, i))
+            mean_value = sum(values[r][c]
+                             for r, c in corners) / 4.0
+            z = displaced_height(
+                mean_value, height_scale, base_thickness,
+                True, midlevel, value_range=value_range)
+            x0 = -width / 2.0 + (i + inset) * cell_w
+            x1 = -width / 2.0 + (i + 1 - inset) * cell_w
+            y_top = depth / 2.0 - (j + inset) * cell_d
+            y_bot = depth / 2.0 - (j + 1 - inset) * cell_d
+            loops[(i, j)] = [(x0, y_top, z), (x1, y_top, z),
+                             (x1, y_bot, z), (x0, y_bot, z)]
+            cell_colour[(i, j)] = tuple(
+                sum(colours[r][c][channel]
+                    for r, c in corners) / 4.0
+                for channel in range(3))
+    if not loops:
+        raise ValueError("No colour regions at this tolerance. Adjust "
+                         "the colour tolerance.")
+    faces = []
+
+    def add_quad(a, b, c, d, colour):
+        # a-b-c-d around the quad; two triangles on the
+        # a-c diagonal, skipping degenerate slivers.
+        # Winding is normalised upward: a band read
+        # clockwise from above would face down.
+        ux, uy = b[0] - a[0], b[1] - a[1]
+        vx, vy = c[0] - a[0], c[1] - a[1]
+        if ux * vy - uy * vx < 0:
+            b, d = d, b
+        for tri in ((a, b, c), (a, c, d)):
+            ux, uy, uz = (tri[1][0] - tri[0][0],
+                          tri[1][1] - tri[0][1],
+                          tri[1][2] - tri[0][2])
+            vx, vy, vz = (tri[2][0] - tri[0][0],
+                          tri[2][1] - tri[0][1],
+                          tri[2][2] - tri[0][2])
+            cx = uy * vz - uz * vy
+            cy = uz * vx - ux * vz
+            cz = ux * vy - uy * vx
+            if cx * cx + cy * cy + cz * cz > 1e-18:
+                faces.append((list(tri), colour))
+
+    def mean_colour(cells):
+        return tuple(
+            sum(cell_colour[cell][channel]
+                for cell in cells) / len(cells)
+            for channel in range(3))
+
+    if True:
+        # Fixed 50% inset: every loop has collapsed to
+        # its cell centre point, so the flat seam is
+        # gone. Each cell is a pyramid apex; apexes
+        # join around interior grid nodes, boundary
+        # nodes and boundary edges, one continuous
+        # skin with no degenerate cap or band.
+        apex = {cell: loop[0] for cell, loop in loops.items()}
+
+        def node_height(i, j):
+            cells = [c for c in ((i - 1, j - 1), (i, j - 1),
+                                 (i, j), (i - 1, j))
+                     if c in apex]
+            return (sum(apex[c][2] for c in cells)
+                    / len(cells)) if cells else 0.0
+
+        def node(i, j):
+            x, y, _z = _node_point(i, j, gx, gy,
+                                   width, depth, 0.0)
+            return (x, y, node_height(i, j))
+
+        # Interior nodes: quad of the four apexes
+        # around the node (the collapsed corner patch).
+        for j in range(1, gy):
+            for i in range(1, gx):
+                cells = [(i - 1, j - 1), (i, j - 1),
+                         (i, j), (i - 1, j)]
+                if all(c in apex for c in cells):
+                    add_quad(apex[cells[0]], apex[cells[1]],
+                             apex[cells[2]], apex[cells[3]],
+                             mean_colour(cells))
+        # Boundary and missing-neighbour sides: triangle
+        # from the apex to the cell edge segment, then
+        # a wall from that segment to the common base.
+        # Node triangles between side triangles of
+        # neighbouring boundary cells are covered by
+        # the edge triangles sharing the node point.
+        for (i, j), point in apex.items():
+            sides = (((i, j - 1), (i, j), (i + 1, j)),
+                     ((i + 1, j), (i + 1, j), (i + 1, j + 1)),
+                     ((i, j + 1), (i + 1, j + 1), (i, j + 1)),
+                     ((i - 1, j), (i, j + 1), (i, j)))
+            for neighbour, n0, n1 in sides:
+                if neighbour in apex:
+                    continue
+                a, b = node(*n0), node(*n1)
+                add_quad(point, a, b, b,
+                         cell_colour[(i, j)])
+                faces.append(([(a[0], a[1], 0.0),
+                               (b[0], b[1], 0.0), b, a],
+                              cell_colour[(i, j)]))
+        # Fill the triangles between two apexes and a
+        # shared boundary/missing node, which the side
+        # triangles above leave open.
+        for j in range(gy + 1):
+            for i in range(gx + 1):
+                around = [c for c in ((i - 1, j - 1),
+                                      (i, j - 1), (i, j),
+                                      (i - 1, j))
+                          if c in apex]
+                if len(around) == 4 or len(around) < 2:
+                    continue
+                # Only where the node is on the outer
+                # boundary of the present cells.
+                if all(c in apex for c in ((i - 1, j - 1),
+                        (i, j - 1), (i, j), (i - 1, j))):
+                    continue
+                for a, b in zip(around, around[1:]):
+                    # Adjacent around the node only.
+                    if abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1:
+                        add_quad(apex[a], apex[b], node(i, j),
+                                 node(i, j),
+                                 mean_colour([a, b]))
+        base_colour = tuple(
+            sum(colours[j][i][channel]
+                for j in range(gy + 1)
+                for i in range(gx + 1)
+                if present[j][i]) / len(flat)
+            for channel in range(3))
+        faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
+                       (width / 2.0, -depth / 2.0, 0.0),
+                       (width / 2.0, depth / 2.0, 0.0),
+                       (-width / 2.0, depth / 2.0, 0.0)],
+                      base_colour))
+        return _group_faces_by_colour(faces), len(loops)
+
 def build_colour_region_faces(samples, cols, rows, width,
                               height_scale, base_thickness,
                               tolerance=0.25, invert=False,
@@ -3708,7 +4161,9 @@ def build_colour_region_faces(samples, cols, rows, width,
                               exclude_background=False,
                               grouped=False, max_colours=0,
                               displacement=False,
-                              midlevel=0.5):
+                              midlevel=0.5,
+                              transition="steps",
+                              grid_cells=48):
     """One extruded solid per colour region of the image.
 
     Every colour field - white ground, black disc, red
@@ -3779,6 +4234,22 @@ def build_colour_region_faces(samples, cols, rows, width,
                              samples=samples,
                              colours=colours),
         cols, rows, samples=samples, colours=colours)
+
+    if displacement and transition in ("tin", "loops"):
+        builder = (_tin_grid_faces if transition == "tin"
+                   else _loop_to_loop_faces)
+        extra = {}
+        grouped_faces, cell_count = builder(
+            samples, cols, rows, width, depth,
+            height_scale, base_thickness, invert,
+            midlevel, labels=labels,
+            grid_cells=grid_cells, **extra)
+        if grouped:
+            return grouped_faces, cell_count
+        return ([face for _colour, region_faces
+                 in grouped_faces for face in region_faces],
+                cell_count)
+
 
     def to_model(loop):
         return [(-width / 2.0 + x / cols * width,
@@ -4403,7 +4874,9 @@ def create_geometry(scene, source, resolution, width,
                     threshold=0.5, simplify=0.5,
                     name_hint=None, plane=None,
                     separate_groups=False, max_colours=0,
-                    displacement=False, midlevel=0.5):
+                    displacement=False, midlevel=0.5,
+                    transition="steps",
+                    grid_cells=48):
     """Build colour-region geometry in the scene.
 
     ``source`` is an image file path or a captured QImage.
@@ -4434,7 +4907,9 @@ def create_geometry(scene, source, resolution, width,
             plane is None
             and not isinstance(source, str)),
         grouped=True, max_colours=max_colours,
-        displacement=displacement, midlevel=midlevel)
+        displacement=displacement, midlevel=midlevel,
+        transition=transition,
+        grid_cells=grid_cells)
     if separate_groups:
         units = grouped_faces
     else:
@@ -4578,6 +5053,36 @@ class ImageToGeometryPanel(QWidget):
             "Every wall extends from the common base to "
             "its displaced top, so nothing floats.")
         form.addRow("Midlevel", self.midlevel)
+        self.transition = QComboBox()
+        self.transition.addItem("Steps (terraces)", "steps")
+        self.transition.addItem("TIN (spatial grid)", "tin")
+        self.transition.addItem("Loop to loop", "loops")
+        self.transition.setToolTip(
+            "Steps keeps each colour band as a flat "
+            "terrace. TIN reads the image on a regular "
+            "spatial grid: every node is a vertex at "
+            "the displaced height of its brightness "
+            "and each cell is two triangles on the "
+            "same diagonal. Loop to loop collapses "
+            "every grid cell loop to its centre point "
+            "at the cell height (fixed 50% inset, no "
+            "flat seam) and joins each apex to its "
+            "neighbours.")
+        form.addRow("Displacement transition",
+                    self.transition)
+        self.grid_cells = QSpinBox()
+        self.grid_cells.setRange(2, 400)
+        self.grid_cells.setSingleStep(4)
+        self.grid_cells.setValue(48)
+        self.grid_cells.setToolTip(
+            "Grid cells across the image width in TIN "
+            "and Loop to loop modes. More cells follow "
+            "the gradient closer and make more faces.")
+        self.grid_cells.setEnabled(False)
+        form.addRow("TIN / loop grid cells",
+                    self.grid_cells)
+        self.transition.currentIndexChanged.connect(
+            lambda _i: self._sync_transition_controls())
         self.threshold = QDoubleSpinBox()
         self.threshold.setRange(0.0, 1.0)
         self.threshold.setDecimals(2)
@@ -4619,6 +5124,10 @@ class ImageToGeometryPanel(QWidget):
             "scale and Midlevel say.")
         self.displacement.toggled.connect(
             self.midlevel.setEnabled)
+        self.displacement.toggled.connect(
+            lambda on: (
+                self.transition.setEnabled(on),
+                self._sync_transition_controls()))
         layout.addWidget(self.displacement)
         self.invert = QCheckBox("Invert")
         layout.addWidget(self.invert)
@@ -4645,6 +5154,12 @@ class ImageToGeometryPanel(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         layout.addStretch(1)
+
+    def _sync_transition_controls(self):
+        mode = self.transition.currentData()
+        on = self.displacement.isChecked()
+        self.grid_cells.setEnabled(
+            on and mode in ("tin", "loops"))
 
     def _scene(self):
         app = self._app
@@ -4748,7 +5263,9 @@ class ImageToGeometryPanel(QWidget):
                 max_colours=self.colour_count.value(),
                 displacement=(
                     self.displacement.isChecked()),
-                midlevel=self.midlevel.value())
+                midlevel=self.midlevel.value(),
+                transition=self.transition.currentData(),
+                grid_cells=self.grid_cells.value())
             self._last_result = results
             elapsed = time.time() - start
             try:
