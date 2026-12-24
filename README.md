@@ -8,7 +8,8 @@ and the red square inside that are three regions, each with its own
 loops. Islands and holes follow the nesting, so a region inside
 another region's hole is a solid again. For gradients and terrain
 images, the displacement can instead follow the brightness as
-terraces, as a spatial TIN grid, or loop to loop inside that grid.
+terraces, as a spatial TIN grid, loop to loop inside that grid,
+or as a skin between successive contour curves.
 
 <img width="3840" height="2716" alt="im_ge" src="https://github.com/user-attachments/assets/6b406dad-8c6a-4910-b3df-e46e5d480b99" />
 
@@ -105,7 +106,7 @@ base on the same common datum and its lateral walls extend from that
 base up to its displaced top, so nothing floats and there is no gap
 under a raised terrace. **Invert** reverses the reading.
 
-### Displacement transition: Steps, TIN and Loop to loop
+### Displacement transition: Steps, TIN, Loop to loop and Contour curves
 
 **Displacement transition** chooses how the displaced top passes
 from one brightness level to the next:
@@ -135,14 +136,29 @@ from one brightness level to the next:
   fixed. Compared with the TIN, whose vertices sit on the grid
   nodes, Loop to loop puts one apex per cell, so the surface
   carries the cell reading instead of the node reading.
+- **Contour curves** - the relief is read as iso-brightness
+  contour curves, like the level curves of a terrain map. The
+  curves are located on the same spatial grid at the chosen
+  number of levels, spread over the brightness range present,
+  and each band between two successive contour loops is skinned
+  with faces whose vertices on a curve stand exactly at that
+  level's displaced height. The relief therefore rises curve by
+  curve, with no terrace step and no gap between bands; the
+  highest band caps the top and the outer walls drop to the
+  common base. **Contour levels** sets how many curves are read,
+  8 by default, from 1 to 64: more levels make the transition
+  between curves finer and create more faces.
 
-**TIN / loop grid cells** sets the grid density for the TIN and
-Loop to loop transitions: cells across the image width, 48 by
-default, from 2 to 400. More cells follow the gradient closer and
-create more faces; fewer cells read the relief in larger facets.
-The control is enabled only in those two transitions. Height
-scale, Base thickness, Midlevel and Invert mean the same in all
-three transitions, and every face keeps its reference colour.
+**TIN / loop / contour grid cells** sets the grid density for
+the TIN, Loop to loop and Contour curves transitions: cells
+across the image width, 300 by default, from 2 to 400. More
+cells follow the gradient closer and create more faces; fewer
+cells read the relief in larger facets, which is worth trying
+if creation takes long at 300, above all in Contour curves.
+The control is enabled only in those three transitions, and
+**Contour levels** only in Contour curves. Height scale, Base
+thickness, Midlevel and Invert mean the same in all four
+transitions, and every face keeps its reference colour.
 
 With the option off, no displacement happens at all: every element
 has the same height, base on the datum and top exactly at the Base
@@ -183,11 +199,14 @@ thickness, whatever its brightness.
 - **Loop simplify** - how much the traced boundary points are thinned.
 - **Displace by brightness** and **Invert** - see Displacement above.
 - **Displacement transition** - Steps (terraces), TIN (spatial
-  grid) or Loop to loop; see Displacement above. The Loop to loop
-  inset is fixed at 50%, so no seam remains and no inset control
-  appears.
-- **TIN / loop grid cells** - grid cells across the image width in
-  the TIN and Loop to loop transitions, 48 by default (2 to 400).
+  grid), Loop to loop or Contour curves; see Displacement above.
+  The Loop to loop inset is fixed at 50%, so no seam remains and
+  no inset control appears.
+- **TIN / loop / contour grid cells** - grid cells across the
+  image width in the TIN, Loop to loop and Contour curves
+  transitions, 300 by default (2 to 400).
+- **Contour levels** - number of iso-brightness contour curves
+  in the Contour curves transition, 8 by default (1 to 64).
 - **Save one group per colour region** - creates a separate group for
   each colour region instead of one group holding them all, which
   makes regions easy to select, hide, recolour or move apart.
@@ -202,10 +221,13 @@ thickness, whatever its brightness.
    colour controls. For a gradient or terrain, set Colour
    distinctions to the number of bands wanted, and choose the
    Displacement transition: Steps for terraces, TIN for a
-   triangulated spatial grid surface, or Loop to loop for the
-   seam-free grid skin of cell apexes. In the TIN and Loop to loop
-   transitions, set TIN / loop grid cells to the grid density
-   wanted.
+   triangulated spatial grid surface, Loop to loop for the
+   seam-free grid skin of cell apexes, or Contour curves for a
+   relief skinned between successive iso-brightness level
+   curves. In the TIN, Loop to loop and Contour curves
+   transitions, set TIN / loop / contour grid cells to the grid
+   density wanted (300 by default); in Contour curves, also set
+   Contour levels to the number of level curves wanted.
 3. Click **Create geometry**. The result can be printed, sectioned
    or edited like any other object.
 
@@ -219,10 +241,13 @@ thickness, whatever its brightness.
 - If two shades that should be one field split apart, raise Colour
   tolerance; if distinct fields merge, lower it.
 - For terrain, a grayscale elevation image reads most directly:
-  white high, black low, with displacement on. Steps gives contour
-  terraces, TIN gives a sloped triangulated surface, and Loop to
-  loop gives a seam-free skin with one apex per grid cell; raise
-  TIN / loop grid cells for finer relief.
+  white high, black low, with displacement on. Steps gives
+  terraces, TIN gives a sloped triangulated surface, Loop to
+  loop gives a seam-free skin with one apex per grid cell, and
+  Contour curves skins the relief between level curves, curve
+  by curve. The grid starts at 300 cells across; lower TIN /
+  loop / contour grid cells if creation takes long, or raise
+  Contour levels for a finer transition between curves.
 
 ## Installation
 
