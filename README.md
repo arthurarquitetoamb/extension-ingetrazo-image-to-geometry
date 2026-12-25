@@ -1,3 +1,5 @@
+<img width="1800" height="560" alt="polygon1" src="https://github.com/user-attachments/assets/2790a973-0abf-4386-988c-031d6cc5ff89" />
+
 # Image to Geometry
 
 An IngeTrazo plugin that converts an image into editable 3D geometry.
@@ -6,12 +8,12 @@ own extruded solid, painted in its own colour on every face,
 including the lateral walls. A white field, the dark disc inside it
 and the red square inside that are three regions, each with its own
 loops. Islands and holes follow the nesting, so a region inside
-another region's hole is a solid again. For gradients and terrain
-images, the displacement can instead follow the brightness as
-terraces, as a spatial TIN grid, loop to loop inside that grid,
-or as a skin between successive contour curves.
+another region's hole is a solid again. For gradients, photographs
+and terrain images, the displacement can instead follow the
+brightness as terraces, as an error-decimated TIN, or as a uniform
+quad grid quantized into contour-curve bands.
 
-<img width="3840" height="2716" alt="im_ge" src="https://github.com/user-attachments/assets/6b406dad-8c6a-4910-b3df-e46e5d480b99" />
+<img width="1408" height="1760" alt="Geometria clássica plana" src="https://github.com/user-attachments/assets/715bbde4-5601-47b3-9320-73a2d25b40e0" />
 
 Tested in IngeTrazo 0.6.6.
 
@@ -33,9 +35,8 @@ Practical cases:
   schematic symbol becomes a solid that can be checked against the
   assembly, given thickness and used as a reference for real parts.
   A grayscale terrain image, such as an SRTM elevation rendering,
-  becomes a stepped relief: brightness is read as height, so valleys
-  and ridges can be studied, sectioned and presented as a physical
-  model.
+  becomes a relief: brightness is read as height, so valleys and
+  ridges can be studied, sectioned and presented as a physical model.
 - **Architecture.** A site plan, floor plan diagram, facade study or
   paving pattern drawn in 2D becomes massing geometry. Colour fields
   turn into volumes, so zoning diagrams, land-use maps and landscape
@@ -95,74 +96,140 @@ usually the fastest honest starting point, and it stays editable.
 ## Displacement
 
 With **Displace by brightness** on (the default), the tops form a
-connected stepped relief, like terrain terraces. Displacement is
-symmetric about the Midlevel (0.5 by default), the neutral point of
-the span between the darkest and the brightest colour present: white
-rises a full Height scale (0.10 by default) above the neutral top,
-black sinks a full Height scale below it, and darker colours are
-differentiated below the Midlevel just as brighter ones are above
-it, neither side clipped or compressed. Every element keeps its
-base on the same common datum and its lateral walls extend from that
-base up to its displaced top, so nothing floats and there is no gap
-under a raised terrace. **Invert** reverses the reading.
+connected relief. Displacement is symmetric about the Midlevel (0.50
+by default), the neutral point of the span between the darkest and
+the brightest colour present: white rises a full Height scale (0.10
+by default) above the neutral top, black sinks a full Height scale
+below it, and darker colours are differentiated below the Midlevel
+just as brighter ones are above it, neither side clipped or
+compressed. Every element keeps its base on the same common datum
+and its lateral walls extend from that base up to its displaced top,
+so nothing floats and there is no gap under a raised terrace.
+**Invert** reverses the reading. With the option off, no
+displacement happens at all: every element has the same height, base
+on the datum and top exactly at the Base thickness, whatever its
+brightness and whatever Invert, Height scale and Midlevel say.
 
-### Displacement transition: Steps, TIN, Loop to loop and Contour curves
+### Displacement transition: Steps, TIN and Contour curves
 
 **Displacement transition** chooses how the displaced top passes
 from one brightness level to the next:
 
-- **Steps (terraces)** - the standard reading above. Each colour
-  band keeps a flat top at its own level, and the change of level
-  happens in the lateral wall between bands, like terrain terraces
-  or layered material. Colour distinctions sets how many terraces
-  a gradient is split into.
-- **TIN (spatial grid)** - the image is read on a regular spatial
-  grid instead of by colour bands. Every grid node is a vertex at
-  the displaced height of the brightness read at that node, and
-  each grid cell is two triangles on the same diagonal, with
-  neighbouring cells sharing their vertices. The result is one
-  continuous triangulated surface - a triangulated irregular
-  network in the terrain sense, here on a regular grid - with no
-  flat plateau and no inset. It suits smooth gradients and
-  elevation images where the surface should slope rather than step.
-- **Loop to loop** - the same spatial grid, read loop by loop
-  inside each cell. Every cell loop is fixed at a 50% inset, which
-  collapses the loop to the cell centre point at the displaced
-  height of the cell brightness: the flat top of the cell shrinks
-  to that point, so the flat seam between cells disappears and
-  each cell becomes a pyramid apex joined to its neighbours in one
-  continuous, seam-free grid skin. There is no inset control to
-  set - 50% is the value at which the seam vanishes, so it is
-  fixed. Compared with the TIN, whose vertices sit on the grid
-  nodes, Loop to loop puts one apex per cell, so the surface
-  carries the cell reading instead of the node reading.
-- **Contour curves** - the relief is read as iso-brightness
-  contour curves, like the level curves of a terrain map. The
-  curves are located on the same spatial grid at the chosen
-  number of levels, spread over the brightness range present,
-  and each band between two successive contour loops is skinned
-  with faces whose vertices on a curve stand exactly at that
-  level's displaced height. The relief therefore rises curve by
-  curve, with no terrace step and no gap between bands; the
-  highest band caps the top and the outer walls drop to the
-  common base. **Contour levels** sets how many curves are read,
-  8 by default, from 1 to 64: more levels make the transition
-  between curves finer and create more faces.
+- **Steps (terraces)** - the standard colour-region reading. Each
+  colour band keeps a flat top at its own level, and the change of
+  level happens in the lateral wall between bands, like terrain
+  terraces or layered material. Colour distinctions sets how many
+  terraces a gradient is split into.
+- **TIN (error-decimated)** - a continuous triangulated skin. The
+  height field is read on a dense candidate grid and a Delaunay
+  triangulation grows by inserting, at every step, the candidate
+  point the current triangles predict worst (height error plus a
+  share of colour error). Triangles stay large where the field is
+  smooth and shrink only where it bends - silhouette, hand,
+  highlights - so the face budget buys detail where the image needs
+  it. Every vertex is shared by its neighbours; there are no
+  T-junctions, loose cells or quadtree, and the skin is closed with
+  boundary walls and a base inside the same budget.
+- **Contour curves** - one uniform subdivided quad grid displaced
+  the way Blender's Displace modifier does, every vertex by
+  (texture value - Midlevel) times Strength, sampled bilinearly,
+  with the brightness field first quantized to the chosen number of
+  levels. The regular quads therefore rise in contour bands, like
+  the level curves of a terrain map. Height scale is half the
+  Strength: the neutral top sits one Height scale above the base
+  thickness, and a field value of 1 at the default Midlevel rises one
+  Height scale above it. **Contour levels** sets the number of
+  bands, 8 by default, from 1 to 64.
 
-**TIN / loop / contour grid cells** sets the grid density for
-the TIN, Loop to loop and Contour curves transitions: cells
-across the image width, 300 by default, from 2 to 400. More
-cells follow the gradient closer and create more faces; fewer
-cells read the relief in larger facets, which is worth trying
-if creation takes long at 300, above all in Contour curves.
-The control is enabled only in those three transitions, and
-**Contour levels** only in Contour curves. Height scale, Base
-thickness, Midlevel and Invert mean the same in all four
-transitions, and every face keeps its reference colour.
+Both spatial transitions create **one group holding one mesh**,
+selected after creation, so the figure moves as a whole. Face colour
+is the mean of the vertex colours, the flat-face approximation of
+vertex colour. Face attributes carry colour only - there is no
+smooth-shading face attribute in the host, so softness comes from
+geometry and colour.
 
-With the option off, no displacement happens at all: every element
-has the same height, base on the datum and top exactly at the Base
-thickness, whatever its brightness.
+<img width="3840" height="3068" alt="Rod" src="https://github.com/user-attachments/assets/cdf6e59c-d5ae-45dd-8edd-92a2e4cca935" />
+
+
+### Smaller cells: grid and Face budget together
+
+**TIN detail / contour grid cells** asks for density (800 by
+default, 2 to 1600); **Face budget** caps how many faces may be
+inserted, walls and base included (16,000 by default, 500 to
+64,000). The effective cell is whichever request binds first, so
+raising only the grid changes nothing once the budget binds, and
+raising only the budget adds no detail the grid did not ask for. To
+make each grid cell smaller, raise both together. Halving the linear
+cell size needs four times the faces; cells one quarter of the
+linear size need sixteen times the faces - for example, from a
+400-grid / 4,000-budget result, set grid 1600 and Face budget 64000.
+
+## The first-start cache time, and the announced wait
+
+Creating a dense relief is not the slow part users feel. The freeze
+reported with large results happens at the **first gesture after
+creation** - the first move, the first touch on a face centre, the
+first opening of the console, the first drag of the reference image.
+That first gesture pays for rebuilding the host's inference and
+texture caches for the new scene state: the cache built for the
+previous state does not serve the new one, so the host indexes the
+new mesh and uploads the texture before it can answer. Once that
+rebuild is paid, the same gestures run fluid - which is why the
+second move never freezes, and why the cost grows with the face
+count without being a limit of the geometry itself. A larger Face
+budget therefore does not break manipulation; it makes the
+first-start rebuild costlier.
+
+So the plugin pays that cost itself, announced, instead of leaving
+it to the first gesture. After creation it runs an **indexing wait
+with a frame count** in the panel status line - "Indexing frame
+n/N: warming the inference cache..." - sweeping the mesh in blocks,
+updating the viewport and processing interface events frame by
+frame, so the window keeps answering while the cache is rebuilt.
+The status closes with "Indexing done: N frames, X s" and the phase
+times (sample, decimate/build, insert). Wait for the count to
+finish before the first move: the first gesture then starts fluid.
+The same announced wait covers showing and hiding the reference
+image, below.
+
+## The reference image: manipulate it through the plugin
+
+When the geometry is placed on a selected image plane, that plane is
+a large textured object, and manipulating it **outside the plugin**
+has host limitations the plugin cannot remove:
+
+- **Moving the reference image** can freeze the host on the first
+  drag while it redraws the texture and re-runs inference over it.
+  From the second drag on it is fluid - the same first-start cache
+  rebuild described above.
+- **Toggling its layer** (deactivating or reactivating the image
+  layer in the layers panel) can freeze the host by itself, while
+  the visible scene is rebuilt for the new visibility state.
+- **Hiding or showing it by hand** pays the same visibility rebuild
+  on the next gesture, as an unannounced freeze.
+
+The plugin therefore manages the reference plane for you:
+
+- **Hide reference image after creation** (on by default) hides and
+  locks the plane **inside** the announced frame count: the count
+  includes dedicated visibility-rebuild frames, the toggle happens on
+  the first of them, and the following frames let the host rebuild
+  before your first gesture. The geometry is independent of the
+  plane; hiding it does not affect the result. During the count the
+  reference image layer itself is locked, with a warning in the
+  panel, so it cannot be toggled mid-count; it is restored to its
+  previous state when the count finishes.
+- **Show reference image** brings the plane back the same way: it
+  unhides and unlocks it inside an announced frame count, selects it,
+  and only when those frames finish - the status says "You can move
+  it now" - is the image ready to move. The visibility rebuild and
+  the texture warm-up are paid in the count, not on the first drag.
+
+In short: do not toggle the image layer or drag the reference plane
+by hand right after creation. Use the plugin's Hide/Show path, wait
+for the frame count, and then move freely. If you do manipulate the
+image outside the plugin, expect one slow first gesture while the
+cache rebuilds, then fluid movement.
 
 ## Image sources and placement
 
@@ -181,36 +248,55 @@ thickness, whatever its brightness.
 
 ## Controls
 
-- **Resolution** - cells along the longer side of the image. It
-  starts at 400, which reads the shapes cleanly. Larger values, up
-  to 1600, read finer detail but take longer and create more faces;
-  400 to 800 is the practical range for most documents.
-- **Width** - width of the resulting geometry, in model units; the
-  height follows the image aspect ratio.
-- **Height scale** - displacement range on each side of the neutral
-  top. Starts at 0.10.
-- **Base thickness** - thickness of the elements, and the top height
-  of every element when displacement is off.
-- **Midlevel** - neutral point of the brightness span.
+- **Resolution** - cells along the longer side of the image, 400 by
+  default (2 to 1600). Larger values read finer detail but take
+  longer and create more faces; 400 to 800 is the practical range
+  for most documents.
+- **Width** - width of the resulting geometry, in model units,
+  10.00 by default; the height follows the image aspect ratio.
+- **Height scale** - relief depth on each side of the Midlevel,
+  0.10 by default. The gentler relief reads best; raise it for a
+  deeper relief.
+- **Base thickness** - 0.20 by default. Thickness of the elements,
+  and the top height of every element when displacement is off.
+- **Midlevel** - neutral point of the brightness span, 0.50 by
+  default.
+- **Displacement transition** - Steps (terraces), TIN
+  (error-decimated) or Contour curves; see Displacement above.
+- **TIN detail / contour grid cells** - detail across the image
+  width in the spatial transitions, 800 by default (2 to 1600).
+  Enabled only in TIN and Contour curves.
+- **Face budget** - maximum inserted faces in the spatial
+  transitions, walls and base included, 16,000 by default (500 to
+  64,000). Raise it together with the grid cells for smaller cells;
+  a larger budget makes the announced first-start wait longer.
+- **Contour levels** - number of contour bands in Contour curves,
+  8 by default (1 to 64). Enabled only in that transition.
+- **Contrast** - contrast of the spatial relief, 1.00 by default
+  (0 to 3.00). At 1.00 brightness is stretched between its 2nd and
+  98th percentiles with a gamma lift and face colours are lifted so
+  dark subjects stay readable; toward 2.00 the black ground and the
+  highlights clip harder and the tones spread widest; 3.00 is the
+  original contrast - exact sampled face colours, no lightening, no
+  colour averaging or quantization. Even then the viewport lights
+  each face by its angle, so inclined faces read darker or lighter
+  than the photograph.
 - **Colour tolerance** - how readily close shades merge into one
-  region.
-- **Colour distinctions** - automatic, or a fixed maximum number of
-  colours for gradients and tonal images.
-- **Loop simplify** - how much the traced boundary points are thinned.
-- **Displace by brightness** and **Invert** - see Displacement above.
-- **Displacement transition** - Steps (terraces), TIN (spatial
-  grid), Loop to loop or Contour curves; see Displacement above.
-  The Loop to loop inset is fixed at 50%, so no seam remains and
-  no inset control appears.
-- **TIN / loop / contour grid cells** - grid cells across the
-  image width in the TIN, Loop to loop and Contour curves
-  transitions, 300 by default (2 to 400).
-- **Contour levels** - number of iso-brightness contour curves
-  in the Contour curves transition, 8 by default (1 to 64).
+  region, 0.50 by default.
+- **Colour distinctions** - Automatic by default, or a fixed maximum
+  number of colours (up to 64) for gradients and tonal images.
+- **Boundary simplify** - how much the traced boundary points are
+  thinned in Steps, 0.5 by default.
+- **Displace by brightness** (on by default) and **Invert** - see
+  Displacement above.
 - **Save one group per colour region** - creates a separate group for
   each colour region instead of one group holding them all, which
   makes regions easy to select, hide, recolour or move apart.
-- **Place on selected image plane** - see placement above.
+- **Place on selected image plane** (on by default) - see placement
+  above.
+- **Hide reference image after creation** (on by default) and
+  **Show reference image** - see the reference image section above.
+  The frame count is shown in the panel status line.
 
 ## Usage
 
@@ -218,41 +304,43 @@ thickness, whatever its brightness.
    click **Capture from viewport**. To register the result with an
    inserted image, select that image first.
 2. Set the resolution, width, height scale, base thickness and
-   colour controls. For a gradient or terrain, set Colour
-   distinctions to the number of bands wanted, and choose the
-   Displacement transition: Steps for terraces, TIN for a
-   triangulated spatial grid surface, Loop to loop for the
-   seam-free grid skin of cell apexes, or Contour curves for a
-   relief skinned between successive iso-brightness level
-   curves. In the TIN, Loop to loop and Contour curves
-   transitions, set TIN / loop / contour grid cells to the grid
-   density wanted (300 by default); in Contour curves, also set
-   Contour levels to the number of level curves wanted.
-3. Click **Create geometry**. The result can be printed, sectioned
-   or edited like any other object.
+   colour controls. For a gradient, photograph or terrain, choose
+   the Displacement transition: Steps for terraces, TIN for a
+   continuous error-decimated skin, or Contour curves for a uniform
+   quad grid in contour bands. In the spatial transitions, set the
+   grid cells and the Face budget together for the cell size wanted.
+3. Click **Create geometry** and wait for the announced indexing
+   frame count in the status line to finish. The result is one
+   selected group, ready to move, print, section or edit like any
+   other object. Bring the reference image back, when needed, with
+   **Show reference image**, and move it only after its frame count
+   finishes.
 
 ## Tips for clean documents
 
 - Flat colour artwork, line drawings and diagrams trace best.
-  Photographs work as tonal reliefs when Colour distinctions limits
-  the bands.
+  Photographs work as tonal reliefs in TIN or Contour curves, or as
+  terraces when Colour distinctions limits the bands.
 - Start at resolution 400. Raise it only when fine lines or small
   lettering are being lost, and expect more faces in exchange.
 - If two shades that should be one field split apart, raise Colour
   tolerance; if distinct fields merge, lower it.
 - For terrain, a grayscale elevation image reads most directly:
-  white high, black low, with displacement on. Steps gives
-  terraces, TIN gives a sloped triangulated surface, Loop to
-  loop gives a seam-free skin with one apex per grid cell, and
-  Contour curves skins the relief between level curves, curve
-  by curve. The grid starts at 300 cells across; lower TIN /
-  loop / contour grid cells if creation takes long, or raise
-  Contour levels for a finer transition between curves.
+  white high, black low, with displacement on.
+- For a dark subject on a dark ground, raise Contrast toward 2.00
+  to spread the tones; use 3.00 when the exact sampled colours
+  matter more than readability.
+- Do not accumulate old reliefs visibly in the scene while testing
+  new ones: every visible figure joins the host's inference sweep.
+- For exact placement, type the move distance instead of dragging
+  across face centres.
 
 ## Installation
 
 Copy `image_to_geometry.py` into the IngeTrazo plugins folder and
-restart IngeTrazo. The panel appears in the plugins window.
+restart IngeTrazo. The panel appears in the plugins window. Keep only
+one copy of the file installed: if an older copy sits in another
+plugins folder, both load and compete for the panel.
 
 ## License
 
