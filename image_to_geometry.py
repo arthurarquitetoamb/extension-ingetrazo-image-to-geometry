@@ -110,7 +110,7 @@ free, the scanned cap - often cut with several small
 deviations, a notched heading - is replaced by the
 single closing segment perpendicular to those
 parallel lines, shared by both sides of the boundary.
-The Loop simplify control only thins
+The Boundary simplify control only thins
 the calculated boundary points, which removes the
 collinear points of a straight edge and leaves a
 curve as chords within the simplify tolerance.
@@ -129,6 +129,27 @@ orientation and size, rising along its normal. With no
 selected plane the geometry lies on the XY plane. For a
 viewport capture without a selected plane, the dominant
 border colour is treated as background and cropped away.
+Moving a large reference image plane can freeze the
+host while it redraws the texture and re-runs
+inference over it, and changing its visibility can
+freeze it too while the visible scene is rebuilt. So
+"Hide reference image after creation" (on by default)
+hides and locks that plane inside the announced
+indexing wait after creation: the frame count includes
+dedicated visibility-rebuild frames, the toggle itself
+happens on the first of them, and the following frames
+let the host rebuild before the first user gesture.
+The geometry is independent of the plane. "Show
+reference image" brings the plane back: it unhides
+and unlocks it inside the same announced frame
+count, selects it, and only when those frames finish
+is the image ready to move - the visibility rebuild
+and the texture warm-up are paid in the count, not
+on the first drag. During either frame count the
+reference image layer itself is locked, with a warning
+in the panel, so it cannot be toggled mid-count; the
+layer is restored to its previous state only when the
+count finishes.
 
 How to use
 ----------
@@ -151,25 +172,60 @@ How to use
    walls extend to the displaced tops, white above
    the Midlevel and black below it, so the result
    reads as joined terraces with nothing floating.
-   "Displacement transition" has three spatial
-   alternatives to the terraces. TIN (spatial grid)
-   reads the image on a regular grid (TIN / loop /
-   contour grid cells across the width, 300 by
-   default): every grid node is a vertex at the displaced height of its brightness
-   and each cell is two triangles on the same
-   diagonal, a triangulated surface with no plateau
-   and no inset. Loop to loop works inside the same
-   grid: every cell loop is fixed at a 50% inset,
-   collapsed to the cell centre point at the
-   displaced height of the cell brightness, so the
-   flat seam disappears and each cell is a pyramid
-   apex joined to its neighbours, one continuous
-   grid skin. Contour curves reads iso-brightness
-   contour loops at the chosen number of levels on
-   the same grid and skins the band between each
-   successive pair of contour loops, so the relief
-   rises curve by curve; the highest band caps the
-   top and walls drop to the common base.
+   "Displacement transition" has two spatial
+   alternatives to the terraces. TIN is an error-
+   decimated continuous triangulation: the height
+   field is read on a dense candidate grid and a
+   Delaunay triangulation grows by inserting, at
+   every step, the candidate point the current
+   triangles predict worst (height error plus a share
+   of colour error). Triangles stay large where the
+   field is smooth and shrink only where it bends, so
+   the inserted-face budget (Face budget, 16,000 by
+   default including boundary walls and base) buys
+   detail where the image
+   needs it. Every vertex is shared by its neighbours;
+   there are no T-junctions, loose cells or quadtree.
+   Contour curves keeps the uniform subdivided quad
+   grid displaced the way Blender's Displace modifier
+   does - every vertex by (texture value - Midlevel)
+   times Strength, sampled bilinearly - with the
+   field first quantized to the chosen number of
+   levels, so the regular quads rise in contour
+   bands, the grid reduced as a whole to the same
+   budget. Height scale is half the Strength: the
+   neutral top sits one Height scale above the base
+   thickness and a field value of 1 at the default
+   Midlevel rises one Height scale above it. Face
+   colour is the mean of the vertex colours, the
+   flat-face approximation of vertex colour;
+   Contrast 3.00 keeps those vertex colours exact
+   sampled colours with no lightening.
+   The height field reads the image brightness.
+   Spatial modes create ONE group holding ONE
+   mesh: earlier tile groups moved separately in the
+   host (the selection did not hold them together, so
+   the figure split when moved), and an empty parent
+   group did not carry a move to its children either.
+   The single group is selected after creation through
+   its mesh edges; the total stays within the
+   chosen Face budget. Smaller grid cells need both
+   more TIN detail / contour grid cells and a larger
+   Face budget: the grid asks for density, the budget
+   caps how many faces may be inserted, so raising
+   only one of them changes nothing once the other
+   binds. A larger budget makes the first-start cache
+   rebuild costlier; the announced frame count
+   pays that cost before the first gesture. For exact placement type the move
+   distance instead of dragging across face centres.
+   Faces are inserted with the mesh bulk welded
+   insertion when the host provides it (console-
+   confirmed add_faces_welded / add_faces_bulk /
+   bulk_weld), falling back to per-face insertion;
+   the status line reports which path was used.
+   Face attrs carry colour only - there is no
+   smooth-shading face attribute in the host, so
+   softness comes from geometry and colour.
 3. Optionally tick "Save one group per colour region"
    to create a separate Group for each colour region
    instead of one Group holding them all.
@@ -188,7 +244,8 @@ from PySide6.QtGui import QImage, QVector3D
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
     QFormLayout,
-    QLabel, QMessageBox, QSpinBox, QPushButton, QVBoxLayout,
+    QApplication, QLabel, QMessageBox, QSpinBox, QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -217,6 +274,200 @@ except Exception:  # pragma: no cover
 
 PLUGIN_NAME = "Image to Geometry"
 EPS = 1.0e-9
+# Face budget for the spatial transitions. A 300-cell
+# grid on a portrait photo is 300 x 375 cells; inserting
+# that froze the panel, the move tool and the face-centre
+# inference scan. Measured in the real program: about
+# 1,877 inserted faces stayed fluid (console, move and
+# face centre all unlocked), while about 3,325-3,917
+# faces froze again - even split into 9 tile groups of
+# at most 455 faces under one parent, which proves the
+# native inference/move scan recurses over the parent
+# (or the whole scene) instead of stopping at the tile
+# touched. Tiles alone therefore do not work around the
+# freeze; the total must stay in the proven fluid zone.
+# The default budget is 16,000 inserted faces, walls
+# and base included, up to 64,000: the freeze was a
+# first-start cache rebuild, now paid inside the
+# announced frame count, so a larger budget only
+# makes that announced wait costlier.
+# TIN decimates by error into this budget and the
+# Contour grid is reduced as a whole to it; nothing is
+# merged or quantized after either.
+MAX_SPATIAL_FACES = 16000
+MAX_INSERTED_SPATIAL_FACES = 16000
+DEFAULT_FACE_BUDGET = 16000
+MIN_FACE_BUDGET = 500
+MAX_FACE_BUDGET = 64000
+
+
+def _face_budget(value):
+    try:
+        value = int(value)
+    except Exception:
+        value = DEFAULT_FACE_BUDGET
+    return max(MIN_FACE_BUDGET,
+               min(MAX_FACE_BUDGET, value))
+# ONE group, ONE mesh for spatial modes. Tile groups
+# were tried twice and both linkages failed in the
+# host: under an empty parent the figure snapped back
+# to its origin on move, and as top-level siblings the
+# tiles moved separately and the figure split. There
+# is no linkage between separate groups that a move
+# respects, so the skin is a single mesh within the
+# chosen Face budget above.
+
+
+
+
+def _display_colour(colour, contrast=1.0):
+    """Face colour for one sampled colour.
+
+    Contrast 3.00 is the original: the exact sampled
+    colour, clamped only. That endpoint did not exist
+    before - every setting first passed through a
+    square-root lift with a 0.12 floor, so black
+    became dark grey (0.12) and a 0.09 bronze became
+    about 0.38 before the Contrast pivot applied, and
+    even the old maximum only pivoted that lifted
+    colour: the original blacks were unreachable at
+    any setting. Now the lift fades out as Contrast
+    rises: 1.00 is the lifted readable plate as
+    before, 2.00 has no floor left (black reaches 0,
+    white reaches 1), and 2 to 3 blends the remaining
+    square-root lightening away into the exact
+    sampled colour.
+    """
+    amount = max(0.0, min(3.0, float(contrast)))
+    exact = [max(0.0, min(1.0, c)) for c in colour[:3]]
+    if amount >= 3.0:
+        return tuple(exact)
+    floor = 0.12 * max(0.0, 1.0 - max(0.0, amount - 1.0))
+    lifted = [floor + (1.0 - floor) * math.sqrt(c)
+              for c in exact]
+    if amount == 1.0:
+        return tuple(lifted)
+    slope = 0.55 + 0.45 * amount
+    pivoted = [max(0.0, min(1.0, 0.28
+                            + (c - 0.28) * slope))
+               for c in lifted]
+    if amount <= 2.0:
+        return tuple(pivoted)
+    blend = amount - 2.0
+    return tuple(p + (e - p) * blend
+                 for p, e in zip(pivoted, exact))
+
+def _percentile(sorted_values, fraction):
+    """Linear-interpolated percentile of sorted values."""
+    if not sorted_values:
+        return 0.0
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    position = fraction * (len(sorted_values) - 1)
+    low = int(math.floor(position))
+    high = min(len(sorted_values) - 1, low + 1)
+    return (sorted_values[low]
+            + (sorted_values[high] - sorted_values[low])
+            * (position - low))
+
+
+def _contrast_transform(values, present, contrast=1.0):
+    """Scalar contrast curve for a brightness field.
+
+    Returns (transform, low, high, gamma): transform maps
+    one raw brightness to 0..1. Contrast 0 stretches
+    between the raw minimum and maximum with gamma 1;
+    the default 1 stretches between the 2nd and 98th
+    percentiles with a 0.65 gamma, as before; 2 clips
+    to the 10th and 90th percentiles with a 0.42 gamma
+    and an S-curve, spreading the subject tones
+    widest; above 2 the height field stays at that
+    widest spread while the face colour (see
+    _display_colour) finishes its run to the exact
+    original at 3, so the relief does not collapse
+    back just as the colour reaches the photograph.
+    """
+    amount = max(0.0, min(2.0, float(contrast)))
+    flat = sorted(values[j][i]
+                  for j, row in enumerate(values)
+                  for i in range(len(row)) if present[j][i])
+    if not flat:
+        return (lambda v: max(0.0, min(1.0, v))), 0.0, 1.0, 1.0
+    clip = 0.02 * amount if amount <= 1.0 else (
+        0.02 + 0.08 * (amount - 1.0))
+    low = _percentile(flat, clip)
+    high = _percentile(flat, 1.0 - clip)
+    gamma = 1.0 - 0.35 * amount if amount <= 1.0 else (
+        0.65 - 0.23 * (amount - 1.0))
+    if high - low <= EPS:
+        return (lambda v: 0.5), low, high, gamma
+    span = high - low
+    strength = max(0.0, amount - 1.0)
+    def transform(value):
+        t = max(0.0, min(1.0, (value - low) / span))
+        t = t ** gamma
+        if strength:
+            # Gentle S-curve above the default: mid
+            # tones separate without clipping more.
+            t = t + strength * 0.35 * t * (1.0 - t) * (
+                t - 0.5) * 2.0
+        return max(0.0, min(1.0, t))
+    return transform, low, high, gamma
+
+
+def _recognizable_field(values, present, contrast=1.0):
+    """Contrast-normalised, gamma-lifted brightness field.
+
+    Normalising over the raw minimum and maximum lets
+    a black ground and a few specular highlights own
+    the whole height range: in the Rodin test image the
+    median brightness is 0.051 and the 90th percentile
+    only 0.214, so almost the entire sculpture sat in
+    a height band about 0.02 deep and read as a flat
+    dark plate. Stretching between the 2nd and 98th
+    percentiles and applying a 0.65 gamma spreads the
+    subject over the relief instead, while the ground
+    and the highlights clip to the ends. Returns the
+    transformed field, in 0..1, same shape as ``values``;
+    absent nodes keep their place but carry no weight
+    in the percentiles. A flat field becomes neutral.
+    """
+    transform, _low, _high, _gamma = _contrast_transform(
+        values, present, contrast)
+    return [[transform(value) for value in row]
+            for row in values]
+
+
+
+
+
+
+
+
+
+
+def _samples_from_rgba(data, width, height, stride):
+    """RGBA8888 bytes to sample tuples, fast path first."""
+    try:
+        import numpy
+        array = numpy.frombuffer(data, dtype=numpy.uint8)
+        array = array.reshape(height, stride)[:, :width * 4]
+        array = array.reshape(height, width, 4)
+        return [[tuple(pixel) for pixel in row]
+                for row in (array / 255.0).tolist()]
+    except Exception:
+        pass
+    inv = 1.0 / 255.0
+    samples = []
+    for r in range(height):
+        base = r * stride
+        row = []
+        for c in range(width):
+            i = base + c * 4
+            row.append((data[i] * inv, data[i + 1] * inv,
+                        data[i + 2] * inv, data[i + 3] * inv))
+        samples.append(row)
+    return samples
 
 
 # ---------------------------------------------------------------- sampling
@@ -3809,620 +4060,736 @@ def _field_value(field, cols, rows, gx, gy):
 
 
 
-def _grid_nodes(samples, cols, rows, grid_cells, invert,
-                labels=None):
-    """Node colours/brightness on a regular spatial grid.
 
-    Returns (gx, gy, colours, values, present): colours and
-    values are (gy+1) x (gx+1) node grids sampled bilinearly
-    from the image samples, so a TIN vertex or a contour
-    loop point reads the image where it stands.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def _blender_grid_size(grid_cells, cols, rows,
+                       face_budget=DEFAULT_FACE_BUDGET):
+    """Finest uniform quad grid fitting the face budget.
+
+    Blender displacement starts from a subdivided mesh:
+    density is uniform everywhere, never allocated by
+    gradient. The whole grid is therefore reduced as
+    one piece until quads + boundary walls + base fit
+    the chosen Face budget, the count the move tool
+    and face-centre inference were shown to tolerate.
     """
-    gx = max(1, min(int(grid_cells), cols))
-    gy = max(1, min(rows, round(gx * rows / cols))) if cols else 1
-    colours = []
-    values = []
+    gx = max(1, min(int(grid_cells), max(1, cols)))
+    while gx > 1:
+        gy = max(1, round(gx * rows / cols)) if cols else 1
+        if gx * gy + 2 * (gx + gy) + 1 <= _face_budget(face_budget):
+            return gx, gy
+        gx -= 1
+    return 1, max(1, round(rows / cols)) if cols else 1
+
+
+def _bilinear_rgba(samples, cols, rows, gx, gy):
+    """Texture sample at fractional grid coordinates."""
+    gx = max(0.0, min(float(cols), gx))
+    gy = max(0.0, min(float(rows), gy))
+    c0 = min(cols - 1, int(gx)) if cols else 0
+    r0 = min(rows - 1, int(gy)) if rows else 0
+    fx = gx - c0 if cols else 0.0
+    fy = gy - r0 if rows else 0.0
+    c1 = min(cols, c0 + 1)
+    r1 = min(rows, r0 + 1)
+    return tuple(
+        samples[r0][c0][k] * (1 - fx) * (1 - fy)
+        + samples[r0][c1][k] * fx * (1 - fy)
+        + samples[r1][c0][k] * (1 - fx) * fy
+        + samples[r1][c1][k] * fx * fy
+        for k in range(4))
+
+
+def _blender_displace_faces(samples, cols, rows, width, depth,
+                            height_scale, base_thickness,
+                            invert, midlevel, labels=None,
+                            grid_cells=800,
+                            transition="tin",
+                            contour_levels=8,
+                            contrast=1.0,
+                            face_budget=DEFAULT_FACE_BUDGET):
+    """Blender-style texture displacement on regular quads.
+
+    One uniform subdivided grid; each vertex samples the
+    texture bilinearly and moves by
+    (texture value - Midlevel) * Strength, with
+    Strength = 2 * Height scale and the neutral top one
+    Height scale above the base thickness, matching the
+    established height range at the default Midlevel.
+    No adaptive subdivision, apex, mask, relaxation,
+    fusion or quantization touches the result (Contour
+    curves alone quantizes the texture field to its
+    levels before displacement). Returns
+    (faces, cell_count, info); every top face is a quad
+    sharing its vertices with its neighbours, coloured
+    by the mean of its four vertex colours.
+    """
+    gx, gy = _blender_grid_size(
+        grid_cells, cols, rows, face_budget)
+    raw_values = []
+    raw_colours = []
     present = []
     for j in range(gy + 1):
-        crow = []
-        vrow = []
-        prow = []
-        gy_coord = j * rows / gy
+        vrow, crow, prow = [], [], []
         for i in range(gx + 1):
-            gx_coord = i * cols / gx
-            c0 = min(cols - 1, int(gx_coord)) if cols else 0
-            r0 = min(rows - 1, int(gy_coord)) if rows else 0
-            fx = gx_coord - c0 if cols else 0.0
-            fy = gy_coord - r0 if rows else 0.0
-            c1 = min(cols, c0 + 1)
-            r1 = min(rows, r0 + 1)
-            colour = []
-            for channel in range(3):
-                colour.append(
-                    samples[r0][c0][channel] * (1 - fx) * (1 - fy)
-                    + samples[r0][c1][channel] * fx * (1 - fy)
-                    + samples[r1][c0][channel] * (1 - fx) * fy
-                    + samples[r1][c1][channel] * fx * fy)
-            alpha = (samples[r0][c0][3] * (1 - fx) * (1 - fy)
-                     + samples[r0][c1][3] * fx * (1 - fy)
-                     + samples[r1][c0][3] * (1 - fx) * fy
-                     + samples[r1][c1][3] * fx * fy)
-            ok = alpha >= 0.05
-            if labels is not None:
-                nearest_c = max(0, min(cols, round(gx_coord)))
-                nearest_r = max(0, min(rows, round(gy_coord)))
-                ok = ok and labels[nearest_r][nearest_c] >= 0
-            value = brightness(tuple(colour) + (1.0,))
+            rgba = _bilinear_rgba(
+                samples, cols, rows,
+                i * cols / gx, j * rows / gy)
+            value = brightness(rgba)
             if invert:
                 value = 1.0 - value
-            crow.append(tuple(colour))
+            ok = rgba[3] >= 0.05
+            if labels is not None:
+                nc = max(0, min(cols, round(i * cols / gx)))
+                nr = max(0, min(rows, round(j * rows / gy)))
+                ok = ok and labels[nr][nc] >= 0
             vrow.append(value)
+            crow.append(_display_colour(rgba[:3], contrast))
             prow.append(ok)
-        colours.append(crow)
-        values.append(vrow)
+        raw_values.append(vrow)
+        raw_colours.append(crow)
         present.append(prow)
-    return gx, gy, colours, values, present
+    field = _recognizable_field(raw_values, present, contrast)
+    if transition == "contours":
+        levels = max(1, int(contour_levels))
+        field = [[round(value * levels) / levels
+                  for value in row] for row in field]
+    level = max(0.0, min(1.0, float(midlevel)))
+    strength = 2.0 * height_scale
+    neutral = base_thickness + height_scale
+    vertices = []
+    for j in range(gy + 1):
+        row = []
+        for i in range(gx + 1):
+            if present[j][i]:
+                z = neutral + (field[j][i] - level) * strength
+            else:
+                z = base_thickness
+            z = max(0.0, z)
+            row.append((-width / 2.0 + i * width / gx,
+                        depth / 2.0 - j * depth / gy, z))
+        vertices.append(row)
 
-
-def _node_point(i, j, gx, gy, width, depth, z):
-    return (-width / 2.0 + i * width / gx,
-            depth / 2.0 - j * depth / gy, z)
-
-
-def _group_faces_by_colour(faces):
-    grouped = {}
-    order = []
-    for points, colour in faces:
-        key = tuple(round(channel, 3) for channel in colour)
-        if key not in grouped:
-            grouped[key] = (colour, [])
-            order.append(key)
-        grouped[key][1].append((points, colour))
-    return [grouped[key] for key in order]
-
-
-def _tin_grid_faces(samples, cols, rows, width, depth,
-                    height_scale, base_thickness,
-                    invert, midlevel, labels=None,
-                    grid_cells=300):
-    """Spatial TIN on a regular grid.
-
-    Every grid node is a vertex whose height is the
-    displaced brightness read at that node; each cell is
-    two triangles on the same diagonal, so the surface is
-    a true triangulated irregular network in plan-regular
-    form: no plateau, no inset, no skirt. Neighbouring
-    cells share the exact node vertices, so the TIN is
-    continuous. Outer walls drop to the common base.
-    Returns (grouped_faces, triangle_count).
-    """
-    gx, gy, colours, values, present = _grid_nodes(
-        samples, cols, rows, grid_cells, invert, labels)
-    flat = [values[j][i] for j in range(gy + 1)
-            for i in range(gx + 1) if present[j][i]]
-    if not flat:
-        raise ValueError("No colour regions at this tolerance. Adjust "
-                         "the colour tolerance.")
-    value_range = (min(flat), max(flat))
-    nodes = [[_node_point(
-        i, j, gx, gy, width, depth,
-        displaced_height(values[j][i], height_scale,
-                         base_thickness, True, midlevel,
-                         value_range=value_range))
-        for i in range(gx + 1)] for j in range(gy + 1)]
-    faces = []
-    triangles = 0
-    for j in range(gy):
-        for i in range(gx):
-            if not all((present[j][i], present[j][i + 1],
-                        present[j + 1][i + 1],
-                        present[j + 1][i])):
-                continue
-            a = nodes[j][i]
-            b = nodes[j][i + 1]
-            c = nodes[j + 1][i + 1]
-            d = nodes[j + 1][i]
-            # Same diagonal (a-c) in every cell.
-            for tri, corners in (
-                    ((a, c, b), ((j, i), (j + 1, i + 1), (j, i + 1))),
-                    ((a, d, c), ((j, i), (j + 1, i),
-                                 (j + 1, i + 1)))):
-                colour = tuple(
-                    sum(colours[r][cc][channel]
-                        for r, cc in corners) / 3.0
-                    for channel in range(3))
-                faces.append((list(tri), colour))
-                triangles += 1
-    # Outer walls where a present cell meets absence or
-    # the image border, down to the common base.
-    def cell_present(i, j):
-        return (0 <= i < gx and 0 <= j < gy
-                and all((present[j][i], present[j][i + 1],
-                         present[j + 1][i + 1],
-                         present[j + 1][i])))
-    for j in range(gy):
-        for i in range(gx):
-            if not cell_present(i, j):
-                continue
-            edges = [((i, j), (i + 1, j), (i, j - 1)),
-                     ((i + 1, j), (i + 1, j + 1), (i + 1, j)),
-                     ((i + 1, j + 1), (i, j + 1), (i, j + 1)),
-                     ((i, j + 1), (i, j), (i - 1, j))]
-            for (ci0, rj0), (ci1, rj1), neighbour in edges:
-                if cell_present(*neighbour):
-                    continue
-                top0 = nodes[rj0][ci0]
-                top1 = nodes[rj1][ci1]
-                colour = tuple(
-                    (colours[rj0][ci0][channel]
-                     + colours[rj1][ci1][channel]) / 2.0
-                    for channel in range(3))
-                faces.append(([(top0[0], top0[1], 0.0),
-                               (top1[0], top1[1], 0.0),
-                               top1, top0], colour))
-    base_colour = tuple(
-        sum(colours[j][i][channel]
-            for j in range(gy + 1) for i in range(gx + 1)
-            if present[j][i]) / len(flat)
-        for channel in range(3))
-    faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
-                   (width / 2.0, -depth / 2.0, 0.0),
-                   (width / 2.0, depth / 2.0, 0.0),
-                   (-width / 2.0, depth / 2.0, 0.0)],
-                  base_colour))
-    return _group_faces_by_colour(faces), triangles
-
-
-def _loop_to_loop_faces(samples, cols, rows, width, depth,
-                        height_scale, base_thickness,
-                        invert, midlevel, labels=None,
-                        grid_cells=300):
-    """Loop to loop inside the grid, like the TIN.
-
-    The image is read on the same regular spatial grid
-    as the TIN. Every grid cell loop is fixed at a
-    50% inset: collapsed to the cell centre point at
-    the displaced height of the cell mean brightness,
-    so the flat seam disappears and each cell is a
-    pyramid apex. Apexes join around interior grid
-    nodes and to the image boundary, walls drop to
-    the common base, and the surface is one continuous
-    regular-grid skin: loop to loop, cell by cell,
-    with no global contour reading. Returns
-    (grouped_faces, loop_count), one loop per present
-    cell.
-    """
-    gx, gy, colours, values, present = _grid_nodes(
-        samples, cols, rows, grid_cells, invert, labels)
-    flat = [values[j][i] for j in range(gy + 1)
-            for i in range(gx + 1) if present[j][i]]
-    if not flat:
-        raise ValueError("No colour regions at this tolerance. Adjust "
-                         "the colour tolerance.")
-    value_range = (min(flat), max(flat))
-    inset = 0.50  # fixed: loop collapses to cell centre
-    cell_w = width / gx
-    cell_d = depth / gy
-
-    def cell_present(i, j):
-        return (0 <= i < gx and 0 <= j < gy
-                and all((present[j][i], present[j][i + 1],
-                         present[j + 1][i + 1],
-                         present[j + 1][i])))
-
-    # One loop per cell: corners counter-clockwise from
-    # above, starting at the top-left (image) corner:
-    # 0 top-left, 1 top-right, 2 bottom-right,
-    # 3 bottom-left in image rows, which is clockwise
-    # in model XY because y falls as j grows; the cap
-    # below reverses it. Sides: 0 top (0-1), 1 right
-    # (1-2), 2 bottom (2-3), 3 left (3-0).
-    loops = {}
-    cell_colour = {}
-    for j in range(gy):
-        for i in range(gx):
-            if not cell_present(i, j):
-                continue
-            corners = ((j, i), (j, i + 1),
-                       (j + 1, i + 1), (j + 1, i))
-            mean_value = sum(values[r][c]
-                             for r, c in corners) / 4.0
-            z = displaced_height(
-                mean_value, height_scale, base_thickness,
-                True, midlevel, value_range=value_range)
-            x0 = -width / 2.0 + (i + inset) * cell_w
-            x1 = -width / 2.0 + (i + 1 - inset) * cell_w
-            y_top = depth / 2.0 - (j + inset) * cell_d
-            y_bot = depth / 2.0 - (j + 1 - inset) * cell_d
-            loops[(i, j)] = [(x0, y_top, z), (x1, y_top, z),
-                             (x1, y_bot, z), (x0, y_bot, z)]
-            cell_colour[(i, j)] = tuple(
-                sum(colours[r][c][channel]
-                    for r, c in corners) / 4.0
-                for channel in range(3))
-    if not loops:
-        raise ValueError("No colour regions at this tolerance. Adjust "
-                         "the colour tolerance.")
-    faces = []
-
-    def add_quad(a, b, c, d, colour):
-        # a-b-c-d around the quad; two triangles on the
-        # a-c diagonal, skipping degenerate slivers.
-        # Winding is normalised upward: a band read
-        # clockwise from above would face down.
-        ux, uy = b[0] - a[0], b[1] - a[1]
-        vx, vy = c[0] - a[0], c[1] - a[1]
-        if ux * vy - uy * vx < 0:
-            b, d = d, b
-        for tri in ((a, b, c), (a, c, d)):
-            ux, uy, uz = (tri[1][0] - tri[0][0],
-                          tri[1][1] - tri[0][1],
-                          tri[1][2] - tri[0][2])
-            vx, vy, vz = (tri[2][0] - tri[0][0],
-                          tri[2][1] - tri[0][1],
-                          tri[2][2] - tri[0][2])
-            cx = uy * vz - uz * vy
-            cy = uz * vx - ux * vz
-            cz = ux * vy - uy * vx
-            if cx * cx + cy * cy + cz * cz > 1e-18:
-                faces.append((list(tri), colour))
-
-    def mean_colour(cells):
+    def mean_colour(points):
         return tuple(
-            sum(cell_colour[cell][channel]
-                for cell in cells) / len(cells)
-            for channel in range(3))
-
-    if True:
-        # Fixed 50% inset: every loop has collapsed to
-        # its cell centre point, so the flat seam is
-        # gone. Each cell is a pyramid apex; apexes
-        # join around interior grid nodes, boundary
-        # nodes and boundary edges, one continuous
-        # skin with no degenerate cap or band.
-        apex = {cell: loop[0] for cell, loop in loops.items()}
-
-        def node_height(i, j):
-            cells = [c for c in ((i - 1, j - 1), (i, j - 1),
-                                 (i, j), (i - 1, j))
-                     if c in apex]
-            return (sum(apex[c][2] for c in cells)
-                    / len(cells)) if cells else 0.0
-
-        def node(i, j):
-            x, y, _z = _node_point(i, j, gx, gy,
-                                   width, depth, 0.0)
-            return (x, y, node_height(i, j))
-
-        # Interior nodes: quad of the four apexes
-        # around the node (the collapsed corner patch).
-        for j in range(1, gy):
-            for i in range(1, gx):
-                cells = [(i - 1, j - 1), (i, j - 1),
-                         (i, j), (i - 1, j)]
-                if all(c in apex for c in cells):
-                    add_quad(apex[cells[0]], apex[cells[1]],
-                             apex[cells[2]], apex[cells[3]],
-                             mean_colour(cells))
-        # Boundary and missing-neighbour sides: triangle
-        # from the apex to the cell edge segment, then
-        # a wall from that segment to the common base.
-        # Node triangles between side triangles of
-        # neighbouring boundary cells are covered by
-        # the edge triangles sharing the node point.
-        for (i, j), point in apex.items():
-            sides = (((i, j - 1), (i, j), (i + 1, j)),
-                     ((i + 1, j), (i + 1, j), (i + 1, j + 1)),
-                     ((i, j + 1), (i + 1, j + 1), (i, j + 1)),
-                     ((i - 1, j), (i, j + 1), (i, j)))
-            for neighbour, n0, n1 in sides:
-                if neighbour in apex:
-                    continue
-                a, b = node(*n0), node(*n1)
-                add_quad(point, a, b, b,
-                         cell_colour[(i, j)])
-                faces.append(([(a[0], a[1], 0.0),
-                               (b[0], b[1], 0.0), b, a],
-                              cell_colour[(i, j)]))
-        # Fill the triangles between two apexes and a
-        # shared boundary/missing node, which the side
-        # triangles above leave open.
-        for j in range(gy + 1):
-            for i in range(gx + 1):
-                around = [c for c in ((i - 1, j - 1),
-                                      (i, j - 1), (i, j),
-                                      (i - 1, j))
-                          if c in apex]
-                if len(around) == 4 or len(around) < 2:
-                    continue
-                # Only where the node is on the outer
-                # boundary of the present cells.
-                if all(c in apex for c in ((i - 1, j - 1),
-                        (i, j - 1), (i, j), (i - 1, j))):
-                    continue
-                for a, b in zip(around, around[1:]):
-                    # Adjacent around the node only.
-                    if abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1:
-                        add_quad(apex[a], apex[b], node(i, j),
-                                 node(i, j),
-                                 mean_colour([a, b]))
-        base_colour = tuple(
-            sum(colours[j][i][channel]
-                for j in range(gy + 1)
-                for i in range(gx + 1)
-                if present[j][i]) / len(flat)
-            for channel in range(3))
-        faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
-                       (width / 2.0, -depth / 2.0, 0.0),
-                       (width / 2.0, depth / 2.0, 0.0),
-                       (-width / 2.0, depth / 2.0, 0.0)],
-                      base_colour))
-        return _group_faces_by_colour(faces), len(loops)
-
-def _contour_curve_faces(samples, cols, rows, width, depth,
-                         height_scale, base_thickness,
-                         invert, midlevel, labels=None,
-                         grid_cells=300, contour_levels=8):
-    """Transition between iso-brightness contour curves.
-
-    The image is read on the same regular spatial grid
-    as the TIN. Contour loops are the iso-brightness
-    curves at ``contour_levels`` thresholds spread over
-    the brightness span present, located by linear
-    interpolation on the grid edges (marching squares).
-    Each grid cell is clipped by every threshold, so
-    the cell is partitioned into bands, and each band
-    is triangulated with its vertices standing at the
-    displaced height of their own brightness: vertices
-    on a contour curve stand exactly at that level's
-    height, and the skin of each band joins one
-    contour loop to the next with no gap and no
-    terrace step. The highest band caps the top,
-    outer walls drop to the common base, and a base
-    cap closes the solid. Returns
-    (grouped_faces, contour_count), the number of
-    contour curves (closed loops and border-to-border
-    curves alike) found across all levels.
-    """
-    gx, gy, colours, values, present = _grid_nodes(
-        samples, cols, rows, grid_cells, invert, labels)
-    flat = [values[j][i] for j in range(gy + 1)
-            for i in range(gx + 1) if present[j][i]]
-    if not flat:
-        raise ValueError("No colour regions at this tolerance. Adjust "
-                         "the colour tolerance.")
-    low, high = min(flat), max(flat)
-    value_range = (low, high)
-    levels = max(1, min(256, int(contour_levels)))
-    if high - low > EPS:
-        thresholds = [low + (high - low) * k / (levels + 1)
-                      for k in range(1, levels + 1)]
-    else:
-        thresholds = []
-    bounds = [low] + thresholds + [high]
-
-    def cell_present(i, j):
-        return (0 <= i < gx and 0 <= j < gy
-                and all((present[j][i], present[j][i + 1],
-                         present[j + 1][i + 1],
-                         present[j + 1][i])))
-
-    def model_point(gx_coord, gy_coord, value):
-        return (-width / 2.0 + gx_coord / gx * width,
-                depth / 2.0 - gy_coord / gy * depth,
-                displaced_height(value, height_scale,
-                                 base_thickness, True,
-                                 midlevel,
-                                 value_range=value_range))
-
-    def colour_at(gx_coord, gy_coord):
-        # Bilinear reference colour at grid coordinates,
-        # so every band face keeps the image colour
-        # where it stands.
-        c0 = max(0, min(gx - 1, int(gx_coord))) if gx else 0
-        r0 = max(0, min(gy - 1, int(gy_coord))) if gy else 0
-        fx = max(0.0, min(1.0, gx_coord - c0))
-        fy = max(0.0, min(1.0, gy_coord - r0))
-        c1 = min(gx, c0 + 1)
-        r1 = min(gy, r0 + 1)
-        return tuple(
-            colours[r0][c0][channel] * (1 - fx) * (1 - fy)
-            + colours[r0][c1][channel] * fx * (1 - fy)
-            + colours[r1][c0][channel] * (1 - fx) * fy
-            + colours[r1][c1][channel] * fx * fy
-            for channel in range(3))
-
-    def clip_band(polygon, band_low, band_high):
-        # Sutherland-Hodgman against the two iso-value
-        # half planes. Vertices are (gx, gy, value);
-        # crossings are interpolated on the cell edges,
-        # which is where the contour curve passes.
-        def clip(poly, limit, keep_above):
-            if not poly:
-                return poly
-            out = []
-            for index, current in enumerate(poly):
-                previous = poly[index - 1]
-                cur_in = (current[2] >= limit - EPS
-                          if keep_above
-                          else current[2] <= limit + EPS)
-                prev_in = (previous[2] >= limit - EPS
-                           if keep_above
-                           else previous[2] <= limit + EPS)
-                if cur_in != prev_in:
-                    span = current[2] - previous[2]
-                    t = ((limit - previous[2]) / span
-                         if abs(span) > EPS else 0.5)
-                    t = max(0.0, min(1.0, t))
-                    out.append((
-                        previous[0] + (current[0]
-                                       - previous[0]) * t,
-                        previous[1] + (current[1]
-                                       - previous[1]) * t,
-                        limit))
-                if cur_in:
-                    out.append(current)
-            return out
-        return clip(clip(polygon, band_low, True),
-                    band_high, False)
+            sum(raw_colours[j][i][k] for i, j in points) / len(points)
+            for k in range(3))
 
     faces = []
     for j in range(gy):
         for i in range(gx):
-            if not cell_present(i, j):
-                continue
-            # Counter-clockwise in model XY: image
-            # top-left, bottom-left, bottom-right,
-            # top-right (model y falls as j grows).
-            polygon = [(i, j, values[j][i]),
-                       (i, j + 1, values[j + 1][i]),
-                       (i + 1, j + 1, values[j + 1][i + 1]),
-                       (i + 1, j, values[j][i + 1])]
-            for band in range(len(bounds) - 1):
-                piece = clip_band(polygon, bounds[band],
-                                  bounds[band + 1])
-                # Drop repeated vertices the clipping
-                # leaves on a threshold corner.
-                clean = []
-                for point in piece:
-                    if (not clean
-                            or abs(point[0] - clean[-1][0]) > 1e-9
-                            or abs(point[1] - clean[-1][1]) > 1e-9):
-                        clean.append(point)
-                if (len(clean) > 1
-                        and abs(clean[0][0] - clean[-1][0]) <= 1e-9
-                        and abs(clean[0][1] - clean[-1][1]) <= 1e-9):
-                    clean.pop()
-                if len(clean) < 3:
-                    continue
-                points = [model_point(x, y, value)
-                          for x, y, value in clean]
-                if abs(_signed_area(
-                        [(pt[0], pt[1]) for pt in points])) < 1e-12:
-                    continue
-                colour = colour_at(
-                    sum(pt[0] for pt in clean) / len(clean),
-                    sum(pt[1] for pt in clean) / len(clean))
-                for tri in _triangulate_polygon(
-                        [(pt[0], pt[1]) for pt in points]):
-                    triangle = [points[tri[0]], points[tri[1]],
-                                points[tri[2]]]
-                    area2 = ((triangle[1][0] - triangle[0][0])
-                             * (triangle[2][1] - triangle[0][1])
-                             - (triangle[1][1] - triangle[0][1])
-                             * (triangle[2][0] - triangle[0][0]))
-                    if abs(area2) < 1e-12:
-                        continue
-                    if area2 < 0:
-                        triangle[1], triangle[2] = (
-                            triangle[2], triangle[1])
-                    faces.append((triangle, colour))
-    if not faces:
-        raise ValueError("No colour regions at this tolerance. Adjust "
-                         "the colour tolerance.")
+            corners = [(i, j), (i, j + 1),
+                       (i + 1, j + 1), (i + 1, j)]
+            faces.append((
+                [vertices[jj][ii] for ii, jj in corners],
+                mean_colour(corners)))
+    # Boundary walls down to the common datum and one
+    # base quad: the displaced skin as a closed solid.
+    boundary = ([(i, 0) for i in range(gx + 1)]
+                + [(gx, j) for j in range(1, gy + 1)]
+                + [(i, gy) for i in range(gx - 1, -1, -1)]
+                + [(0, j) for j in range(gy - 1, 0, -1)])
+    for index in range(len(boundary)):
+        i0, j0 = boundary[index]
+        i1, j1 = boundary[(index + 1) % len(boundary)]
+        top0 = vertices[j0][i0]
+        top1 = vertices[j1][i1]
+        wall = [top0, (top0[0], top0[1], 0.0),
+                (top1[0], top1[1], 0.0), top1]
+        faces.append((wall, mean_colour([(i0, j0), (i1, j1)])))
+    base = [(-width / 2.0, -depth / 2.0, 0.0),
+            (width / 2.0, -depth / 2.0, 0.0),
+            (width / 2.0, depth / 2.0, 0.0),
+            (-width / 2.0, depth / 2.0, 0.0)]
+    faces.append((base, mean_colour(
+        [(0, 0), (gx, 0), (gx, gy), (0, gy)])))
+    # Reconstruction error of the regular grid against
+    # the sampled texture field, for the status line.
+    squared = 0.0
+    counted = 0
+    for j in range(gy + 1):
+        for i in range(gx + 1):
+            if present[j][i]:
+                diff = field[j][i] - raw_values[j][i]
+                squared += diff * diff
+                counted += 1
+    info = {
+        "blender_grid_x": gx,
+        "blender_grid_y": gy,
+        "blender_faces": len(faces),
+        "blender_vertices": (gx + 1) * (gy + 1),
+        "contrast": float(contrast),
+        "field_rmse": math.sqrt(squared / counted) if counted else 0.0,
+    }
+    return faces, gx * gy, info
 
-    # Count the contour curves themselves: marching
-    # squares segments per threshold, chained by their
-    # shared edge crossings into closed loops and
-    # border-to-border curves.
-    contour_count = 0
-    for threshold in thresholds:
-        segments = []
-        for j in range(gy):
-            for i in range(gx):
-                if not cell_present(i, j):
-                    continue
-                corners = [(i, j, values[j][i]),
-                           (i + 1, j, values[j][i + 1]),
-                           (i + 1, j + 1,
-                            values[j + 1][i + 1]),
-                           (i, j + 1, values[j + 1][i])]
-                crossings = []
-                for index in range(4):
-                    a = corners[index]
-                    b = corners[(index + 1) % 4]
-                    # A node exactly on the threshold
-                    # counts as inside, so the curve
-                    # passes through it instead of
-                    # breaking into open pieces there.
-                    if (a[2] >= threshold) != (
-                            b[2] >= threshold):
-                        t = ((threshold - a[2])
-                             / (b[2] - a[2]))
-                        point = (
-                            a[0] + (b[0] - a[0]) * t,
-                            a[1] + (b[1] - a[1]) * t)
-                        if all(abs(point[0] - other[0]) > 1e-9
-                               or abs(point[1] - other[1]) > 1e-9
-                               for other in crossings):
-                            crossings.append(point)
-                if len(crossings) == 2:
-                    segments.append(tuple(crossings))
-                elif len(crossings) == 4:
-                    segments.append((crossings[0],
-                                     crossings[1]))
-                    segments.append((crossings[2],
-                                     crossings[3]))
-        # Chain segments into curves by shared endpoints.
-        def key(point):
-            return (round(point[0], 7), round(point[1], 7))
-        adjacency = {}
-        for index, (a, b) in enumerate(segments):
-            adjacency.setdefault(key(a), []).append(index)
-            adjacency.setdefault(key(b), []).append(index)
-        used = [False] * len(segments)
-        for index in range(len(segments)):
-            if used[index]:
+
+
+def _tin_faces(samples, cols, rows, width, depth,
+               height_scale, base_thickness, invert,
+               midlevel, labels=None, grid_cells=800,
+               contrast=1.0,
+               face_budget=DEFAULT_FACE_BUDGET):
+    """Error-decimated continuous TIN relief.
+
+    The brightness height field is read on a dense
+    candidate grid, then a
+    Delaunay triangulation is grown by greedy point
+    insertion: at every step the candidate point whose
+    field value the current triangles predict worst -
+    height error plus a share of colour error - becomes
+    a vertex. Triangles therefore stay large where the
+    field is smooth and shrink only where it bends, so
+    the whole inserted-face budget (top triangles,
+    boundary walls and base) buys detail where the
+    image needs it instead of a uniform quad grid of
+    the same count. Every vertex is shared by its
+    neighbouring triangles (one exact coordinate tuple),
+    there are no T-junctions, no loose cells and no
+    quadtree: the skin is one continuous triangulated
+    surface. Insertion stops at the budget or when the
+    worst remaining error is negligible. Returns
+    (faces, triangle_count, info).
+    """
+    import heapq
+    # Candidate grid: dense enough to locate error,
+    # sparse enough that sampling and scoring stay
+    # fast (121 x 151 on a portrait photo).
+    budget = _face_budget(face_budget)
+    # A larger budget only makes smaller cells if the
+    # candidate grid can locate the extra detail.
+    cand_cap = 121 if budget <= 1800 else (201 if budget <= 6000 else (401 if budget <= 16000 else 561))
+    nx = max(41, min(cand_cap,
+                     int(grid_cells * 0.55) + 1))
+    ny = max(41, min(cand_cap + 50,
+                     round(nx * rows / cols) + 1)) \
+        if cols else nx
+    raw_values = []
+    raw_colours = []
+    present = []
+    for j in range(ny):
+        vrow, crow, prow = [], [], []
+        for i in range(nx):
+            gx = i * cols / (nx - 1)
+            gy = j * rows / (ny - 1)
+            rgba = _bilinear_rgba(samples, cols, rows,
+                                  gx, gy)
+            value = brightness(rgba)
+            if invert:
+                value = 1.0 - value
+            ok = rgba[3] >= 0.05
+            if labels is not None:
+                nc = max(0, min(cols, round(gx)))
+                nr = max(0, min(rows, round(gy)))
+                ok = ok and labels[nr][nc] >= 0
+            vrow.append(value)
+            crow.append(_display_colour(rgba[:3],
+                                        contrast))
+            prow.append(ok)
+        raw_values.append(vrow)
+        raw_colours.append(crow)
+        present.append(prow)
+    field = _recognizable_field(raw_values, present,
+                                contrast)
+    level = max(0.0, min(1.0, float(midlevel)))
+    # Absent nodes sit at the base thickness, as in the
+    # uniform grid: the field value that lands there.
+    absent_value = max(0.0, min(1.0, level - 0.5))
+    for j in range(ny):
+        for i in range(nx):
+            if not present[j][i]:
+                field[j][i] = absent_value
+    strength = 2.0 * height_scale
+    neutral = base_thickness + height_scale
+    # Flat candidate arrays: scoring reads these by
+    # candidate id instead of nested row lookups and
+    # helper calls, the hot path of the decimation.
+    field_flat = [field[j][i] for j in range(ny)
+                  for i in range(nx)]
+    colour_flat = [raw_colours[j][i] for j in range(ny)
+                   for i in range(nx)]
+    cand_x = [i / (nx - 1) * width for j in range(ny)
+              for i in range(nx)]
+    cand_y = [j / (ny - 1) * depth for j in range(ny)
+              for i in range(nx)]
+
+    def candidate_point(cid):
+        i = cid % nx
+        j = cid // nx
+        return (i / (nx - 1) * width,
+                j / (ny - 1) * depth)
+
+    def candidate_field(cid):
+        return field[cid // nx][cid % nx]
+
+    def candidate_colour(cid):
+        return raw_colours[cid // nx][cid % nx]
+
+    # Vertices: candidate id -> vertex index. Point
+    # coordinates are in (x across, y down) model units
+    # for the triangulation; z and colour ride along.
+    vertex_of = {}
+    points = []       # (x, y_down)
+    vertex_cid = []
+
+    def add_vertex(cid):
+        index = vertex_of.get(cid)
+        if index is None:
+            index = len(points)
+            vertex_of[cid] = index
+            points.append(candidate_point(cid))
+            vertex_cid.append(cid)
+        return index
+
+
+    triangles = {}    # tid -> (a, b, c) vertex indices
+    circumcache = {}
+    tri_candidates = {}
+    tri_stats = {}    # tid -> (squared error, count)
+    heap = []         # (-error, tid, candidate id)
+    next_tid = [0]
+    # Edge adjacency and live boundary-wall count, so
+    # cavity search walks neighbours instead of
+    # scanning every triangle per insertion, and the
+    # budget check never recounts the whole mesh.
+    edge_tids = {}
+    wall_count = [0]
+
+    def register_triangle(tid):
+        a, b, c = triangles[tid]
+        for edge in ((a, b), (b, c), (c, a)):
+            key = edge if edge[0] < edge[1] \
+                else (edge[1], edge[0])
+            tids = edge_tids.get(key)
+            if tids is None:
+                edge_tids[key] = {tid}
+                wall_count[0] += 1
+            else:
+                if len(tids) == 1:
+                    wall_count[0] -= 1
+                tids.add(tid)
+
+    def unregister_triangle(tid):
+        a, b, c = triangles[tid]
+        for edge in ((a, b), (b, c), (c, a)):
+            key = edge if edge[0] < edge[1] \
+                else (edge[1], edge[0])
+            tids = edge_tids.get(key)
+            if not tids:
                 continue
-            contour_count += 1
-            stack = [index]
-            used[index] = True
-            while stack:
-                current = stack.pop()
-                for point in segments[current]:
-                    for other in adjacency.get(key(point), []):
-                        if not used[other]:
-                            used[other] = True
+            if len(tids) == 1:
+                wall_count[0] -= 1
+                del edge_tids[key]
+            else:
+                tids.discard(tid)
+                if len(tids) == 1:
+                    wall_count[0] += 1
+
+    def circumcircle(a, b, c):
+        ax, ay = points[a]
+        bx, by = points[b]
+        cx, cy = points[c]
+        d = 2.0 * (ax * (by - cy) + bx * (cy - ay)
+                   + cx * (ay - by))
+        if abs(d) < 1e-14:
+            return None
+        ux = ((ax * ax + ay * ay) * (by - cy)
+              + (bx * bx + by * by) * (cy - ay)
+              + (cx * cx + cy * cy) * (ay - by)) / d
+        uy = ((ax * ax + ay * ay) * (cx - bx)
+              + (bx * bx + by * by) * (ax - cx)
+              + (cx * cx + cy * cy) * (bx - ax)) / d
+        return ux, uy, (ax - ux) ** 2 + (ay - uy) ** 2
+
+    def barycentric(px, py, a, b, c):
+        ax, ay = points[a]
+        bx, by = points[b]
+        cx, cy = points[c]
+        den = ((by - cy) * (ax - cx)
+               + (cx - bx) * (ay - cy))
+        if abs(den) < 1e-14:
+            return None
+        wa = ((by - cy) * (px - cx)
+              + (cx - bx) * (py - cy)) / den
+        wb = ((cy - ay) * (px - cx)
+              + (ax - cx) * (py - cy)) / den
+        return wa, wb, 1.0 - wa - wb
+
+    def score_triangle(tid):
+        a, b, c = triangles[tid]
+        best_error = -1.0
+        best_cid = None
+        squared = 0.0
+        counted = 0
+        ca_id, cb_id, cc_id = (vertex_cid[a],
+                               vertex_cid[b],
+                               vertex_cid[c])
+        va = field_flat[ca_id] if ca_id >= 0 else 0.0
+        vb = field_flat[cb_id] if cb_id >= 0 else 0.0
+        vc = field_flat[cc_id] if cc_id >= 0 else 0.0
+        ca = colour_flat[ca_id] if ca_id >= 0 \
+            else (0.0, 0.0, 0.0)
+        cb = colour_flat[cb_id] if cb_id >= 0 \
+            else (0.0, 0.0, 0.0)
+        cc = colour_flat[cc_id] if cc_id >= 0 \
+            else (0.0, 0.0, 0.0)
+        ax, ay = points[a]
+        bx, by = points[b]
+        cx, cy = points[c]
+        # Area share: a moderate error spread over a
+        # large triangle costs more relief than the
+        # same error in a sliver, so the insertion
+        # score weights error by area to the quarter
+        # power (measured better than raw max error).
+        area_weight = (abs((bx - ax) * (cy - ay)
+                           - (by - ay) * (cx - ax))
+                       / 2.0) ** 0.25
+        # Barycentric coefficients inlined: this loop
+        # runs over every candidate of every rescored
+        # triangle, so it reads flat arrays only.
+        den = ((by - cy) * (ax - cx)
+               + (cx - bx) * (ay - cy))
+        if abs(den) < 1e-14:
+            tri_stats[tid] = (0.0, 0)
+            return
+        inv = 1.0 / den
+        e1x, e1y = by - cy, cx - bx
+        e2x, e2y = cy - ay, ax - cx
+        for cid in tri_candidates.get(tid, ()):
+            if cid in vertex_of:
+                continue
+            px = cand_x[cid] - cx
+            py = cand_y[cid] - cy
+            wa = (e1x * px + e1y * py) * inv
+            wb = (e2x * px + e2y * py) * inv
+            wc = 1.0 - wa - wb
+            error = field_flat[cid] - (
+                wa * va + wb * vb + wc * vc)
+            if error < 0.0:
+                error = -error
+            colour = colour_flat[cid]
+            d0 = colour[0] - (wa * ca[0] + wb * cb[0]
+                              + wc * cc[0])
+            d1 = colour[1] - (wa * ca[1] + wb * cb[1]
+                              + wc * cc[1])
+            d2 = colour[2] - (wa * ca[2] + wb * cb[2]
+                              + wc * cc[2])
+            colour_error = d0 if d0 >= 0.0 else -d0
+            if d1 > colour_error or -d1 > colour_error:
+                colour_error = d1 if d1 >= 0.0 else -d1
+            if d2 > colour_error or -d2 > colour_error:
+                colour_error = d2 if d2 >= 0.0 else -d2
+            total = (error + 0.15 * colour_error) \
+                * area_weight
+            squared += error * error
+            counted += 1
+            if total > best_error:
+                best_error = total
+                best_cid = cid
+        tri_stats[tid] = (squared, counted)
+        if best_cid is not None:
+            heapq.heappush(heap, (-best_error, tid,
+                                  best_cid))
+
+    def insert_vertex(index, seed_tid=None):
+        px, py = points[index]
+        # Bowyer-Watson cavity: the bad triangles form
+        # one connected region around the triangle
+        # that contained the candidate (the heap entry
+        # names it), so walk adjacency from that seed
+        # and test only neighbours. Full scan remains
+        # as a fallback when no seed is usable.
+        bad = []
+        seen = set()
+        stack = []
+        if seed_tid in triangles:
+            stack.append(seed_tid)
+        else:
+            stack.extend(triangles)
+        while stack:
+            tid = stack.pop()
+            if tid in seen or tid not in triangles:
+                continue
+            seen.add(tid)
+            circle = circumcache.get(tid)
+            if circle is None:
+                continue
+            ux, uy, radius2 = circle
+            if (px - ux) ** 2 + (py - uy) ** 2 \
+                    >= radius2 - 1e-12:
+                continue
+            bad.append(tid)
+            if seed_tid in triangles:
+                a, b, c = triangles[tid]
+                for edge in ((a, b), (b, c), (c, a)):
+                    key = edge if edge[0] < edge[1] \
+                        else (edge[1], edge[0])
+                    for other in edge_tids.get(key, ()):
+                        if other not in seen:
                             stack.append(other)
-
-    # Outer walls where a present cell meets absence
-    # or the image border, down to the common base;
-    # the top skin above is the cap, and the base cap
-    # below closes the solid.
-    nodes = [[model_point(i, j, values[j][i])
-              for i in range(gx + 1)] for j in range(gy + 1)]
-    for j in range(gy):
-        for i in range(gx):
-            if not cell_present(i, j):
+        if not bad:
+            return False
+        edge_count = {}
+        pool = []
+        for tid in bad:
+            unregister_triangle(tid)
+            a, b, c = triangles.pop(tid)
+            circumcache.pop(tid, None)
+            pool.extend(tri_candidates.pop(tid, ()))
+            tri_stats.pop(tid, None)
+            for edge in ((a, b), (b, c), (c, a)):
+                edge_count[edge] = \
+                    edge_count.get(edge, 0) + 1
+        boundary = [edge for edge, count
+                    in edge_count.items()
+                    if count == 1
+                    and (edge[1], edge[0])
+                    not in edge_count]
+        new_tids = []
+        for a, b in boundary:
+            ax, ay = points[a]
+            bx, by = points[b]
+            area2 = ((bx - ax) * (py - ay)
+                     - (by - ay) * (px - ax))
+            if abs(area2) < 1e-12:
                 continue
-            edges = [((i, j), (i + 1, j), (i, j - 1)),
-                     ((i + 1, j), (i + 1, j + 1), (i + 1, j)),
-                     ((i + 1, j + 1), (i, j + 1), (i, j + 1)),
-                     ((i, j + 1), (i, j), (i - 1, j))]
-            for (ci0, rj0), (ci1, rj1), neighbour in edges:
-                if cell_present(*neighbour):
+            tri = (a, b, index) if area2 > 0 \
+                else (b, a, index)
+            tid = next_tid[0]
+            next_tid[0] += 1
+            triangles[tid] = tri
+            circumcache[tid] = circumcircle(*tri)
+            tri_candidates[tid] = []
+            register_triangle(tid)
+            new_tids.append(tid)
+        # Redistribute the cavity candidates over the
+        # new triangles; each keeps the triangle that
+        # contains it, so error scoring stays local.
+        # Barycentric coefficients of the new
+        # triangles, computed once for the whole pool.
+        coeffs = []
+        for tid in new_tids:
+            a, b, c = triangles[tid]
+            ax, ay = points[a]
+            bx, by = points[b]
+            cx0, cy0 = points[c]
+            den = ((by - cy0) * (ax - cx0)
+                   + (cx0 - bx) * (ay - cy0))
+            coeffs.append((tid, cx0, cy0,
+                           by - cy0, cx0 - bx,
+                           cy0 - ay, ax - cx0,
+                           1.0 / den if abs(den) > 1e-14
+                           else 0.0))
+        for cid in pool:
+            if cid in vertex_of:
+                continue
+            cx = cand_x[cid]
+            cy = cand_y[cid]
+            placed = False
+            for tid, cx0, cy0, e1x, e1y, e2x, e2y, \
+                    inv in coeffs:
+                if not inv:
                     continue
-                top0 = nodes[rj0][ci0]
-                top1 = nodes[rj1][ci1]
-                colour = tuple(
-                    (colours[rj0][ci0][channel]
-                     + colours[rj1][ci1][channel]) / 2.0
-                    for channel in range(3))
-                faces.append(([(top0[0], top0[1], 0.0),
-                               (top1[0], top1[1], 0.0),
-                               top1, top0], colour))
-    present_count = len(flat)
-    base_colour = tuple(
-        sum(colours[j][i][channel]
-            for j in range(gy + 1) for i in range(gx + 1)
-            if present[j][i]) / present_count
-        for channel in range(3))
-    faces.append(([(-width / 2.0, -depth / 2.0, 0.0),
-                   (width / 2.0, -depth / 2.0, 0.0),
-                   (width / 2.0, depth / 2.0, 0.0),
-                   (-width / 2.0, depth / 2.0, 0.0)],
-                  base_colour))
-    return _group_faces_by_colour(faces), contour_count
+                dx = cx - cx0
+                dy = cy - cy0
+                wa = (e1x * dx + e1y * dy) * inv
+                wb = (e2x * dx + e2y * dy) * inv
+                if wa >= -1e-9 and wb >= -1e-9 \
+                        and wa + wb <= 1.0 + 1e-9:
+                    tri_candidates[tid].append(cid)
+                    placed = True
+                    break
+            if not placed and new_tids:
+                # Numeric edge case: nearest centroid.
+                def dist2(tid):
+                    tri = triangles[tid]
+                    mx = sum(points[v][0]
+                             for v in tri) / 3.0
+                    my = sum(points[v][1]
+                             for v in tri) / 3.0
+                    return (cx - mx) ** 2 + (cy - my) ** 2
+                tri_candidates[min(new_tids,
+                                   key=dist2)].append(cid)
+        for tid in new_tids:
+            score_triangle(tid)
+        return True
+
+    # Initial triangulation: a coarse lattice over the
+    # candidate grid, each cell split on its diagonal
+    # (Delaunay for a square lattice), candidates
+    # assigned to the lattice triangle containing them.
+    # Greedy worst-error insertion does the rest,
+    # boundary candidates included: inserting a point
+    # on a boundary edge splits the triangle behind it
+    # and subdivides the wall run there.
+    lattice_step = max(4, round(nx / 12.0))
+    lattice_i = list(range(0, nx, lattice_step))
+    if lattice_i[-1] != nx - 1:
+        lattice_i.append(nx - 1)
+    lattice_j = list(range(0, ny, lattice_step))
+    if lattice_j[-1] != ny - 1:
+        lattice_j.append(ny - 1)
+    lattice_vertex = {}
+    for j in lattice_j:
+        for i in lattice_i:
+            lattice_vertex[(i, j)] = add_vertex(j * nx + i)
+    cell_tids = {}
+    for jj in range(len(lattice_j) - 1):
+        for ii in range(len(lattice_i) - 1):
+            i0, i1 = lattice_i[ii], lattice_i[ii + 1]
+            j0, j1 = lattice_j[jj], lattice_j[jj + 1]
+            a = lattice_vertex[(i0, j0)]
+            b = lattice_vertex[(i1, j0)]
+            c = lattice_vertex[(i1, j1)]
+            d = lattice_vertex[(i0, j1)]
+            tids = []
+            for tri in ((a, b, c), (a, c, d)):
+                tid = next_tid[0]
+                next_tid[0] += 1
+                triangles[tid] = tri
+                circumcache[tid] = circumcircle(*tri)
+                tri_candidates[tid] = []
+                register_triangle(tid)
+                tids.append(tid)
+            cell_tids[(ii, jj)] = (tids, i0, i1, j0, j1)
+    for cid in range(nx * ny):
+        if cid in vertex_of:
+            continue
+        i = cid % nx
+        j = cid // nx
+        ii = min(len(lattice_i) - 2,
+                 max(0, i // lattice_step))
+        while ii + 1 < len(lattice_i) - 1 \
+                and lattice_i[ii + 1] < i:
+            ii += 1
+        jj = min(len(lattice_j) - 2,
+                 max(0, j // lattice_step))
+        while jj + 1 < len(lattice_j) - 1 \
+                and lattice_j[jj + 1] < j:
+            jj += 1
+        tids, i0, i1, j0, j1 = cell_tids[(ii, jj)]
+        fx = (i - i0) / max(1, i1 - i0)
+        fy = (j - j0) / max(1, j1 - j0)
+        tri_candidates[tids[0] if fy <= fx
+                       else tids[1]].append(cid)
+    for tid in list(triangles):
+        score_triangle(tid)
+
+    while heap:
+        neg_error, tid, cid = heapq.heappop(heap)
+        if tid not in triangles or cid in vertex_of:
+            continue
+        if -neg_error < 0.0035:
+            break
+        # Exact live counts: triangles plus boundary
+        # walls plus base. One insertion nets at most
+        # two faces, so stop with that margin.
+        if len(triangles) + wall_count[0] + 3 \
+                > budget:
+            break
+        insert_vertex(add_vertex(cid), seed_tid=tid)
+
+    # Final skin: real triangles only, wound so the
+    # normal faces up (+z in model space, where model
+    # y runs opposite the candidate rows).
+    def vertex_point(index):
+        cid = vertex_cid[index]
+        i = cid % nx
+        j = cid // nx
+        if present[j][i]:
+            z = neutral + (field[j][i] - level) * strength
+        else:
+            z = base_thickness
+        return (-width / 2.0 + points[index][0],
+                depth / 2.0 - points[index][1],
+                max(0.0, z))
+
+    vertex_points = [vertex_point(index)
+                     for index in range(len(points))]
+    faces = []
+    directed = {}
+    top_count = 0
+    for tri in triangles.values():
+        pts = [vertex_points[v] for v in tri]
+        # Normal z of (b-a) x (c-a); flip to face up.
+        ux = pts[1][0] - pts[0][0]
+        uy = pts[1][1] - pts[0][1]
+        vx = pts[2][0] - pts[0][0]
+        vy = pts[2][1] - pts[0][1]
+        if ux * vy - uy * vx < 0:
+            tri = (tri[0], tri[2], tri[1])
+            pts = [vertex_points[v] for v in tri]
+        colour = tuple(
+            sum(candidate_colour(vertex_cid[v])[k]
+                for v in tri) / 3.0 for k in range(3))
+        faces.append((pts, colour))
+        top_count += 1
+        for edge in ((tri[0], tri[1]), (tri[1], tri[2]),
+                     (tri[2], tri[0])):
+            directed[edge] = directed.get(edge, 0) + 1
+    wall_count = 0
+    for (a, b), count in directed.items():
+        if count != 1 or (b, a) in directed:
+            continue
+        top0 = vertex_points[a]
+        top1 = vertex_points[b]
+        wall = [top0, (top0[0], top0[1], 0.0),
+                (top1[0], top1[1], 0.0), top1]
+        colour = tuple(
+            (candidate_colour(vertex_cid[a])[k]
+             + candidate_colour(vertex_cid[b])[k]) / 2.0
+            for k in range(3))
+        faces.append((wall, colour))
+        wall_count += 1
+    base = [(-width / 2.0, -depth / 2.0, 0.0),
+            (width / 2.0, -depth / 2.0, 0.0),
+            (width / 2.0, depth / 2.0, 0.0),
+            (-width / 2.0, depth / 2.0, 0.0)]
+    faces.append((base, tuple(
+        sum(candidate_colour(cid)[k]
+            for cid in (0, nx - 1, (ny - 1) * nx,
+                        ny * nx - 1)) / 4.0
+        for k in range(3))))
+    squared = sum(stats[0] for tid, stats
+                  in tri_stats.items()
+                  if tid in triangles)
+    counted = sum(stats[1] for tid, stats
+                  in tri_stats.items()
+                  if tid in triangles)
+    info = {
+        "tin_vertices": len(points),
+        "tin_triangles": top_count,
+        "tin_candidate_x": nx,
+        "tin_candidate_y": ny,
+        "tin_faces": len(faces),
+        "contrast": float(contrast),
+        "field_rmse": math.sqrt(squared / counted)
+        if counted else 0.0,
+    }
+    return faces, top_count, info
+
 
 
 
@@ -4435,8 +4802,10 @@ def build_colour_region_faces(samples, cols, rows, width,
                               displacement=False,
                               midlevel=0.5,
                               transition="steps",
-                              grid_cells=300,
-                              contour_levels=8):
+                              grid_cells=800,
+                              contour_levels=8, contrast=1.0,
+                              face_budget=DEFAULT_FACE_BUDGET,
+                              info=None):
     """One extruded solid per colour region of the image.
 
     Every colour field - white ground, black disc, red
@@ -4474,12 +4843,28 @@ def build_colour_region_faces(samples, cols, rows, width,
     first item is instead a list of (colour, faces), one
     entry per colour region solid.
     """
+    spatial = displacement and transition in (
+        "tin", "contours")
     background = None
     if exclude_background:
         background = background_colour(samples, cols, rows)
-    labels, colours = colour_labels(
-        samples, cols, rows, tolerance, exclude=background,
-        max_colours=max_colours)
+    if spatial and background is None:
+        # The spatial transitions read brightness and
+        # colour at grid nodes; they never needed colour
+        # regions. Segmenting a photograph into regions
+        # (and cleaning the labels twice) was pure freeze.
+        labels, colours = None, []
+    elif spatial:
+        labels = [[-1 if (samples[r][c][3] < 0.5 or
+                          _colour_distance(samples[r][c],
+                                           background) < 0.07)
+                   else 0 for c in range(cols + 1)]
+                  for r in range(rows + 1)]
+        colours = []
+    else:
+        labels, colours = colour_labels(
+            samples, cols, rows, tolerance,
+            exclude=background, max_colours=max_colours)
     if background is not None:
         cells = [(c, r) for r in range(rows + 1)
                  for c in range(cols + 1)
@@ -4502,30 +4887,47 @@ def build_colour_region_faces(samples, cols, rows, width,
                        for row in samples[r0:r1 + 1]]
             cols, rows = c1 - c0, r1 - r0
     depth = width * rows / cols
-    labels = _clean_colour_labels(
-        _clean_colour_labels(labels, cols, rows,
-                             samples=samples,
-                             colours=colours),
-        cols, rows, samples=samples, colours=colours)
+    if not spatial:
+        labels = _clean_colour_labels(
+            _clean_colour_labels(labels, cols, rows,
+                                 samples=samples,
+                                 colours=colours),
+            cols, rows, samples=samples, colours=colours)
 
-    if displacement and transition in (
-            "tin", "loops", "contours"):
-        builder = {"tin": _tin_grid_faces,
-                   "loops": _loop_to_loop_faces,
-                   "contours": _contour_curve_faces}[transition]
-        extra = ({"contour_levels": contour_levels}
-                 if transition == "contours" else {})
-        grouped_faces, cell_count = builder(
+    if spatial and transition == "tin":
+        # Error-decimated continuous TIN: Delaunay
+        # triangulation grown by worst-predicted point
+        # insertion, shared vertices, no T-junctions.
+        faces, cell_count, sharp = _tin_faces(
             samples, cols, rows, width, depth,
             height_scale, base_thickness, invert,
             midlevel, labels=labels,
-            grid_cells=grid_cells, **extra)
+            grid_cells=grid_cells,
+            contrast=contrast,
+            face_budget=face_budget)
+        if info is not None:
+            info.update(sharp)
         if grouped:
-            return grouped_faces, cell_count
-        return ([face for _colour, region_faces
-                 in grouped_faces for face in region_faces],
-                cell_count)
-
+            return [(None, faces)], cell_count
+        return faces, cell_count
+    if spatial:
+        # Contour curves: Blender-style displacement on
+        # one uniform subdivided quad grid, the field
+        # quantized to contour levels first.
+        faces, cell_count, sharp = _blender_displace_faces(
+            samples, cols, rows, width, depth,
+            height_scale, base_thickness, invert,
+            midlevel, labels=labels,
+            grid_cells=grid_cells,
+            transition=transition,
+            contour_levels=contour_levels,
+            contrast=contrast,
+            face_budget=face_budget)
+        if info is not None:
+            info.update(sharp)
+        if grouped:
+            return [(None, faces)], cell_count
+        return faces, cell_count
 
     def to_model(loop):
         return [(-width / 2.0 + x / cols * width,
@@ -4664,33 +5066,98 @@ def build_colour_region_faces(samples, cols, rows, width,
     return faces, loop_count
 
 
-def sample_qimage(image, resolution):
+def _edge_preserving_reduce(samples, cols, rows):
+    """Halve an oversampled grid without blurring edges.
+
+    ``samples`` is a (2*rows+1) x (2*cols+1) grid. Each
+    output sample is a bilateral average of its 3x3
+    oversampled neighbourhood, weighted by colour
+    similarity to the centre, so a silhouette against
+    dark ground keeps its step instead of averaging
+    into a grey ramp the relief then reads as blur.
+    """
+    try:
+        import numpy
+        array = numpy.array(samples, dtype=float)
+        centre = array[0::2, 0::2]
+        total = numpy.zeros_like(centre)
+        weight_sum = numpy.zeros(centre.shape[:2])
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                shifted = numpy.roll(
+                    numpy.roll(array, -dy, axis=0), -dx, axis=1)
+                patch = shifted[0::2, 0::2]
+                diff = patch[:, :, :3] - centre[:, :, :3]
+                dist = numpy.sum(diff * diff, axis=2)
+                weight = numpy.exp(-dist / 0.02)
+                if dy == 0 and dx == 0:
+                    weight = weight * 2.0
+                total += patch * weight[:, :, None]
+                weight_sum += weight
+        out = total / weight_sum[:, :, None]
+        return [[tuple(pixel) for pixel in row]
+                for row in out.tolist()]
+    except Exception:
+        return [row[0::2] for row in samples[0::2]]
+
+
+def sample_qimage(image, resolution, target_cols=None,
+                  edge_preserving=False):
     """Sample a QImage on the vertex grid.
 
-    Returns (samples, cols, rows).
+    Returns (samples, cols, rows). The image is reduced
+    to the sample grid before any pixel is read, and the
+    pixels come from the raw RGBA buffer (numpy when
+    available), never one pixelColor call per sample.
+    ``target_cols`` samples exactly that many columns,
+    for the spatial transitions whose grid is across
+    the width.
     """
     if image is None or image.isNull():
         raise ValueError("The image is empty.")
-    cols, rows = grid_size(image.width(), image.height(),
-                           resolution)
+    if target_cols:
+        cols = max(1, int(target_cols))
+        rows = max(1, round(cols * image.height()
+                            / image.width()))
+    else:
+        cols, rows = grid_size(image.width(),
+                               image.height(), resolution)
+    factor = 2 if edge_preserving else 1
     try:
         scaled = image.scaled(
-            cols + 1, rows + 1, Qt.IgnoreAspectRatio,
-            Qt.SmoothTransformation)
+            factor * cols + 1, factor * rows + 1,
+            Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     except Exception:
-        scaled = image.scaled(cols + 1, rows + 1)
+        scaled = image.scaled(factor * cols + 1,
+                              factor * rows + 1)
+    try:
+        rgba = scaled.convertToFormat(
+            QImage.Format_RGBA8888)
+        data = bytes(rgba.bits())
+        samples = _samples_from_rgba(
+            data, factor * cols + 1, factor * rows + 1,
+            rgba.bytesPerLine())
+        if edge_preserving:
+            samples = _edge_preserving_reduce(
+                samples, cols, rows)
+        return samples, cols, rows
+    except Exception:
+        pass
     samples = []
-    for r in range(rows + 1):
+    for r in range(factor * rows + 1):
         row = []
-        for c in range(cols + 1):
+        for c in range(factor * cols + 1):
             colour = scaled.pixelColor(c, r)
             row.append((colour.redF(), colour.greenF(),
                         colour.blueF(), colour.alphaF()))
         samples.append(row)
+    if edge_preserving:
+        samples = _edge_preserving_reduce(samples, cols, rows)
     return samples, cols, rows
 
 
-def sample_image(path, resolution):
+def sample_image(path, resolution, target_cols=None,
+                 edge_preserving=False):
     """Load an image file and sample it on the vertex grid.
 
     Returns (samples, cols, rows). Raises ValueError when
@@ -4699,7 +5166,8 @@ def sample_image(path, resolution):
     image = QImage(path)
     if image.isNull():
         raise ValueError("Could not read image: %s" % path)
-    return sample_qimage(image, resolution)
+    return sample_qimage(image, resolution, target_cols,
+                         edge_preserving=edge_preserving)
 
 
 def _resolve(obj, *names):
@@ -4859,7 +5327,8 @@ def _transform_direction(xform, direction):
     return _sub(tip, origin)
 
 
-def _plane_from_corners(corners, label, path=None):
+def _plane_from_corners(corners, label, path=None,
+                        owner=None, image=None):
     """Plane dict from four corners, bottom-left first.
 
     Corner order follows the image: bottom-left,
@@ -4889,7 +5358,8 @@ def _plane_from_corners(corners, label, path=None):
     return {"centre": centre, "u": u, "v": v,
             "normal": normal, "width": width,
             "height": height, "label": label,
-            "path": path}
+            "path": path, "owner": owner,
+            "image": image}
 
 
 def _is_image_plane(obj):
@@ -4922,7 +5392,9 @@ def _plane_from_image(image, group=None):
                   for point in
                   (_vec3(corner) for corner in corners)
                   if point]
-        plane = _plane_from_corners(mapped, label, path)
+        plane = _plane_from_corners(
+                mapped, label, path,
+                owner=group, image=image)
         if plane is not None:
             return plane
     origin = _vec3(getattr(image, "origin", None))
@@ -4959,7 +5431,9 @@ def _plane_from_image(image, group=None):
                           _scale(v_unit, height / 2.0))),
         _add(origin, _scale(v_unit, height)),
     ]
-    return _plane_from_corners(corners, label, path)
+    return _plane_from_corners(
+        corners, label, path,
+        owner=group, image=image)
 
 
 def _face_points(face, xform=None):
@@ -5108,8 +5582,311 @@ def detect_selected_plane(scene, exclude=None):
     return None
 
 
+
+def _reference_layer(scene, plane):
+    """Layer object of the reference image, or None.
+
+    The owner group (or the image) carries the layer
+    name; scene.layers may be a list, a dict or a
+    callable returning either. Matching is by the
+    layer object's name attribute, or by the object
+    itself when the carrier already holds it.
+    """
+    if scene is None or not plane:
+        return None
+    names = []
+    for target in (plane.get("owner"), plane.get("image")):
+        value = getattr(target, "layer", None)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            # Already a layer object.
+            return value
+        names.append(value)
+    if not names:
+        return None
+    layers = getattr(scene, "layers", None)
+    try:
+        layers = layers() if callable(layers) else layers
+    except Exception:
+        layers = None
+    if isinstance(layers, dict):
+        for name in names:
+            if name in layers:
+                return layers[name]
+        layers = list(layers.values())
+    for layer in layers or []:
+        if getattr(layer, "name", None) in names:
+            return layer
+        if str(layer) in names:
+            return layer
+    return None
+
+
+def lock_reference_layer(scene, plane):
+    """Lock the reference layer during a frame count.
+
+    Toggling the image layer mid-count would rebuild
+    the visible scene outside the announced wait and
+    freeze the host, so the layer is locked (and made
+    unselectable where the host exposes that flag) for
+    the whole count. Returns a state dict for
+    unlock_reference_layer, which restores the exact
+    previous flags; None when no layer was found.
+    """
+    layer = _reference_layer(scene, plane)
+    if layer is None:
+        return None
+    saved = {}
+    for attr, value in (("locked", True),
+                        ("selectable", False)):
+        if hasattr(layer, attr):
+            try:
+                saved[attr] = getattr(layer, attr)
+                setattr(layer, attr, value)
+            except Exception:
+                saved.pop(attr, None)
+    if not saved:
+        return None
+    return {"layer": layer,
+            "label": getattr(layer, "name", None)
+            or "reference image layer",
+            "saved": saved}
+
+
+def unlock_reference_layer(state):
+    """Restore a layer locked by lock_reference_layer."""
+    if not state:
+        return None
+    layer = state.get("layer")
+    for attr, value in (state.get("saved") or {}).items():
+        try:
+            setattr(layer, attr, value)
+        except Exception:
+            pass
+    return state.get("label")
+
+
+def hide_reference_image(plane):
+    """Hide and lock the reference image plane.
+
+    Moving a large reference image freezes the host
+    while it redraws the texture and re-runs inference
+    over it, and toggling its visibility can freeze it
+    while the visible scene rebuilds. The created
+    geometry does not depend on the plane, so once it
+    exists the plane is taken out of redraw and
+    picking. Call this from inside warm_up_indexing,
+    on an announced visibility-rebuild frame, never as
+    a bare step before the wait. Sets hidden and
+    locked on the owning group (console-confirmed
+    Group attributes), falling back to the image
+    object itself. Returns the plane label when
+    something was hidden, else None. The plane is
+    shown again with show_reference_image, inside
+    announced frames, never by toggling its layer
+    bare.
+    """
+    if not plane:
+        return None
+    for target in (plane.get("owner"),
+                   plane.get("image")):
+        if target is None:
+            continue
+        done = False
+        for attr in ("hidden", "locked"):
+            try:
+                setattr(target, attr, True)
+                done = True
+            except Exception:
+                pass
+        if done:
+            return plane.get("label") or "reference image"
+    return None
+
+
+def show_reference_image(plane):
+    """Unhide and unlock the reference image plane.
+
+    The reverse of hide_reference_image, on both the
+    owning group and the image object, so no stale
+    hidden or locked flag is left on either. Call
+    this from inside show_reference_with_frames, on
+    an announced visibility-rebuild frame, never as
+    a bare toggle: showing a large image plane can
+    freeze the host while the visible scene rebuilds
+    and the texture uploads again. Returns the plane
+    label when something was shown, else None.
+    """
+    if not plane:
+        return None
+    done = False
+    for target in (plane.get("owner"),
+                   plane.get("image")):
+        if target is None:
+            continue
+        for attr in ("hidden", "locked"):
+            try:
+                setattr(target, attr, False)
+                done = True
+            except Exception:
+                pass
+    if done:
+        return plane.get("label") or "reference image"
+    return None
+
+
+def _select_reference_image(scene, plane):
+    """Select the shown reference image, best effort.
+
+    scene.select takes edges only (console-confirmed),
+    so an owner group with a mesh is selected through
+    its edges; an image group often has no mesh faces,
+    so fall back to putting the owner (or the image
+    itself) in the scene selection set. Returns True
+    when a selection was made.
+    """
+    if scene is None or not plane:
+        return False
+    owner = plane.get("owner")
+    mesh = getattr(owner, "mesh", None)
+    edges = list(getattr(mesh, "edges", []) or [])
+    if edges and callable(getattr(scene, "select", None)):
+        try:
+            scene.select(edges, additive=False)
+            return True
+        except Exception:
+            pass
+    target = owner if owner is not None else plane.get("image")
+    if target is None:
+        return False
+    try:
+        scene.selection.clear()
+        scene.selection.add(target)
+        return True
+    except Exception:
+        return False
+
+
+def find_hidden_reference(scene):
+    """Plane of a hidden image group in the scene, or None.
+
+    Fallback for "Show reference image" when the panel
+    no longer remembers the plane it hid (plugin
+    reloaded, file reopened): scan the scene groups,
+    children included, for an image whose owner group
+    is hidden or locked.
+    """
+    groups = []
+    for name in ("groups",):
+        value = getattr(scene, name, None)
+        if value:
+            try:
+                groups = list(value() if callable(value)
+                              else value)
+            except Exception:
+                groups = []
+            break
+    for group in groups:
+        for image, owner in _group_images(group):
+            if (getattr(owner, "hidden", False)
+                    or getattr(owner, "locked", False)
+                    or getattr(image, "hidden", False)
+                    or getattr(image, "locked", False)):
+                plane = _plane_from_image(image, owner)
+                if plane is not None:
+                    return plane
+    return None
+
+
+def show_reference_with_frames(scene, plane, progress=None,
+                               viewport=None):
+    """Show the reference image inside announced frames.
+
+    Showing is the mirror of hiding: the visibility
+    toggle and the visible-scene rebuild it triggers
+    can freeze the host, so they are paid here, in a
+    counted wait, instead of on the first drag. Five
+    frames: the first announces and performs the
+    unhide and unlock; the next three update and grab
+    the viewport and process events while the scene
+    rebuilds and the texture warms up; the last
+    selects the image. The image can be moved once
+    these frames finish - that is what the final
+    status says. Returns a dict with the frame count,
+    the shown label, whether it was selected and the
+    seconds spent.
+    """
+    label = (plane.get("label") if plane else None) \
+        or "reference image"
+    frames = 5
+    layer_state = lock_reference_layer(scene, plane)
+    layer_note = (
+        " Warning: reference layer '%s' is locked "
+        "during the frame count; do not toggle it. "
+        "It unlocks when the count finishes."
+        % layer_state["label"]) if layer_state else ""
+    start = time.time()
+    shown_label = None
+    selected = False
+  # (loop body kept; layer restored in finally below)
+    try:
+     for frame in range(1, frames + 1):
+        if frame == 1:
+            if progress:
+                progress(
+                    "Indexing frame %d/%d: showing "
+                    "and unlocking reference image "
+                    "'%s' (visibility rebuild "
+                    "included in the frame count, "
+                    "%.2f s elapsed)..."
+                    % (frame, frames, label,
+                       time.time() - start)
+                    + layer_note)
+            shown_label = show_reference_image(plane)
+        elif frame < frames:
+            if progress:
+                progress(
+                    "Indexing frame %d/%d: rebuilding "
+                    "the visible scene and warming "
+                    "the texture of reference image "
+                    "'%s' (%.2f s elapsed)..."
+                    % (frame, frames, label,
+                       time.time() - start))
+        else:
+            selected = _select_reference_image(scene, plane)
+            if progress:
+                progress(
+                    "Indexing frame %d/%d: reference "
+                    "image '%s' shown, unlocked and "
+                    "selected (%.2f s elapsed)..."
+                    % (frame, frames, label,
+                       time.time() - start))
+        if viewport is not None:
+            try:
+                viewport.update()
+            except Exception:
+                pass
+            try:
+                viewport.grab()
+            except Exception:
+                pass
+        try:
+            QApplication.processEvents()
+        except Exception:
+            pass
+    finally:
+        unlocked_label = unlock_reference_layer(layer_state)
+    return {"frames": frames,
+            "shown_label": shown_label,
+            "selected": selected,
+            "layer_label": (layer_state or {}).get("label"),
+            "layer_unlocked": unlocked_label,
+            "seconds": time.time() - start}
+
+
 def transform_faces_to_plane(faces, plane, local_width,
-                             local_depth):
+                             local_height):
     """Map local XY geometry onto a detected plane.
 
     Local x spans the plane width, local y the plane
@@ -5130,7 +5907,7 @@ def transform_faces_to_plane(faces, plane, local_width,
                             x / local_width
                             * plane["width"]),
                      _add(_scale(plane["v"],
-                                  y / local_depth
+                                  y / local_height
                                   * plane["height"]),
                           _scale(plane["normal"],
                                  z * z_scale))))
@@ -5152,7 +5929,10 @@ def create_geometry(scene, source, resolution, width,
                     separate_groups=False, max_colours=0,
                     displacement=False, midlevel=0.5,
                     transition="steps",
-                    grid_cells=300, contour_levels=8):
+                    grid_cells=800, contour_levels=8,
+                    contrast=1.0,
+                    face_budget=DEFAULT_FACE_BUDGET,
+                    progress=None):
     """Build colour-region geometry in the scene.
 
     ``source`` is an image file path or a captured QImage.
@@ -5168,13 +5948,53 @@ def create_geometry(scene, source, resolution, width,
     if not CORE_OK:
         raise RuntimeError("IngeTrazo core is not available: %s"
                            % CORE_ERROR)
+    face_budget = _face_budget(face_budget)
+    spatial = displacement and transition in (
+        "tin", "contours")
+    # Spatial modes keep the image as a texture sampled
+    # bilinearly at each displaced vertex, Blender
+    # style; sampling it finer than the vertex grid
+    # (capped) keeps that bilinear read faithful.
+    # Sample only as fine as the spatial field reads:
+    # the TIN candidate grid caps at 121 columns and
+    # contour vertices are far fewer, so sampling the
+    # full requested grid only burned creation time.
+    sample_cap = 192 if face_budget <= 1800 else (320 if face_budget <= 6000 else (640 if face_budget <= 16000 else 896))
+    target_cols = (max(64, min(sample_cap,
+                               int(grid_cells * 0.8)))
+                   if spatial else None)
+    phase_start = time.time()
+    if progress:
+        progress("Reducing the image to the sample grid...")
     if isinstance(source, str):
-        samples, cols, rows = sample_image(source, resolution)
+        samples, cols, rows = sample_image(
+            source, resolution, target_cols,
+            edge_preserving=False)
         name = (name_hint or os.path.splitext(
             os.path.basename(source))[0] or "Image")
     else:
-        samples, cols, rows = sample_qimage(source, resolution)
+        samples, cols, rows = sample_qimage(
+            source, resolution, target_cols,
+            edge_preserving=False)
         name = name_hint or "Viewport"
+    if progress:
+        progress("Building geometry on a %d x %d grid..."
+                 % (cols, rows))
+        if spatial and transition == "tin":
+            progress(
+                "Error-decimated TIN from brightness "
+                "within the %d-face budget..."
+                % face_budget)
+        elif spatial:
+            gx, gy = _blender_grid_size(
+                grid_cells, cols, rows, face_budget)
+            progress(
+                "Blender-style displace: uniform %d x %d "
+                "quad grid within the %d-face budget..."
+                % (gx, gy, face_budget))
+    info = {"phase_sample_seconds":
+            time.time() - phase_start}
+    phase_start = time.time()
     grouped_faces, loop_count = build_colour_region_faces(
         samples, cols, rows, width, height_scale,
         base_thickness, tolerance=threshold * 0.5,
@@ -5186,54 +6006,55 @@ def create_geometry(scene, source, resolution, width,
         displacement=displacement, midlevel=midlevel,
         transition=transition,
         grid_cells=grid_cells,
-        contour_levels=contour_levels)
-    if separate_groups:
-        units = grouped_faces
+        contour_levels=contour_levels,
+        contrast=contrast,
+        face_budget=face_budget, info=info)
+    info["phase_build_seconds"] = \
+        time.time() - phase_start
+    phase_start = time.time()
+    if separate_groups and not spatial:
+        units = [(colour, faces, None)
+                 for colour, faces in grouped_faces]
+    elif spatial:
+        # ONE group, ONE mesh: tile groups moved
+        # separately in the host and the figure split,
+        # so the whole skin is a single unit. The
+        # chosen Face budget caps the total.
+        all_faces = [face for _colour, region_faces
+                     in grouped_faces
+                     for face in region_faces]
+        units = [(None, all_faces, None)]
     else:
         units = [(None, [face for _colour, region_faces
                          in grouped_faces
-                         for face in region_faces])]
+                         for face in region_faces], None)]
     groups = []
     face_count = 0
-    for index, (colour, faces) in enumerate(units, 1):
+    # Spatial faces are inserted exactly as built:
+    # shared vertices, no fusion and no colour or
+    # height quantization.
+    total_faces = sum(len(faces) for _c, faces, _t in units)
+    inserted = 0
+    insertion_methods = set()
+    for index, (colour, faces, tile_no) in enumerate(units, 1):
         if plane is not None:
             faces = transform_faces_to_plane(
                 faces, plane, width, width * rows / cols)
         output = Mesh()
-        for points, face_colour in faces:
-            try:
-                before = len(output.faces)
-            except Exception:
-                before = 0
-            face = output.add_face(
-                [QVector3D(*point) for point in points])
-            if face_colour is not None:
-                # Paint every face add_face actually made
-                # for this polygon - it may split a quad
-                # wall into triangles - plus the face it
-                # returned, so top, base and every lateral
-                # wall keep the colour of their own region
-                # instead of a default grey.
-                painted = []
-                try:
-                    painted = list(output.faces[before:])
-                except Exception:
-                    painted = []
-                if face is not None and all(
-                        face is not other
-                        for other in painted):
-                    painted.append(face)
-                if not painted and output.faces:
-                    painted = [output.faces[-1]]
-                colour_tuple = tuple(
-                    float(channel)
-                    for channel in face_colour[:3])
-                for made in painted:
-                    try:
-                        made.attrs["color"] = colour_tuple
-                    except Exception:
-                        pass
-        if separate_groups:
+        # Bulk welded insertion when the host Mesh
+        # provides it (add_faces_welded /
+        # add_faces_bulk / bulk_weld, console-
+        # confirmed), per-face add_face otherwise.
+        # The path used is reported in the status.
+        method = _insert_faces(output, faces)
+        insertion_methods.add(method)
+        inserted += len(faces)
+        if progress:
+            progress("Inserting faces: %d of %d (%s)..."
+                     % (inserted, total_faces, method))
+        if spatial:
+            group_name = "%s (%s)" % (name, transition)
+        elif separate_groups:
             group_name = "%s - region %d (%s)" % (
                 name, index, _colour_hex(colour))
         else:
@@ -5253,13 +6074,400 @@ def create_geometry(scene, source, resolution, width,
         scene.groups.append(result)
         groups.append(result)
         face_count += len(faces)
+    info["insertion"] = "+".join(
+        sorted(insertion_methods)) or "none"
+    info["phase_insert_seconds"] = \
+        time.time() - phase_start
+    if spatial and progress and info:
+        if transition == "tin":
+            progress(
+                "TIN check: %d triangles, %d shared "
+                "vertices from a %d x %d candidate grid, "
+                "%d faces in one group, one mesh, "
+                "selected, contrast %.2f, field error "
+                "%.3f, insertion %s..."
+                % (info["tin_triangles"],
+                   info["tin_vertices"],
+                   info["tin_candidate_x"],
+                   info["tin_candidate_y"],
+                   face_count,
+                   info["contrast"], info["field_rmse"],
+                   info["insertion"]))
+        else:
+            progress(
+                "Displace check: uniform %d x %d quads, "
+                "%d faces in one group, one mesh, "
+                "selected, %d shared "
+                "vertices, contrast "
+                "%.2f, field error %.3f, insertion %s..."
+                % (info["blender_grid_x"],
+                   info["blender_grid_y"],
+                   info["blender_faces"],
+                   info["blender_vertices"],
+                   info["contrast"], info["field_rmse"],
+                   info["insertion"]))
+    if progress:
+        progress(
+            "Phases: sample %.2f s, decimate/build "
+            "%.2f s, insert %.2f s."
+            % (info.get("phase_sample_seconds", 0.0),
+               info.get("phase_build_seconds", 0.0),
+               info.get("phase_insert_seconds", 0.0)))
+    # Select the created group so the figure moves as
+    # one. scene.select takes edges only (console-
+    # confirmed), so select through the mesh edges;
+    # fall back to the selection set of groups.
+    selected = False
     try:
-        scene.selection.clear()
+        edges = []
         for result in groups:
-            scene.selection.add(result)
+            mesh = getattr(result, "mesh", None)
+            edges.extend(
+                list(getattr(mesh, "edges", []) or []))
+        if edges and callable(
+                getattr(scene, "select", None)):
+            scene.select(edges, additive=False)
+            selected = True
     except Exception:
-        pass
-    return groups, face_count, loop_count
+        selected = False
+    if not selected:
+        try:
+            scene.selection.clear()
+            for result in groups:
+                scene.selection.add(result)
+        except Exception:
+            pass
+    info["selected_groups"] = len(groups)
+    return groups, face_count, loop_count, info
+
+
+
+def warm_up_indexing(groups, progress=None, viewport=None,
+                     reference_plane=None,
+                     hide_reference=False, scene=None):
+    """Announced indexing wait after creation.
+
+    The host builds its inference index lazily on the
+    first gesture over a new mesh, which reads as a
+    freeze. Pay that cost here, in announced frames:
+    each mesh frame sweeps a chunk of faces (centroid,
+    normal, area) and edges, updates the viewport and
+    processes events, reporting frame n of N.
+
+    Hiding the reference image is part of the same
+    wait, never a bare step before it: toggling the
+    visibility of a large image plane can itself
+    freeze the host while the visible scene rebuilds,
+    so when hide_reference is set the frame count
+    includes three dedicated visibility-rebuild frames
+    ahead of the mesh frames. The first announces and
+    performs the hide and lock; the next two update
+    and grab the viewport and process events, letting
+    the rebuild happen inside the announced count
+    instead of on the first user gesture.
+    """
+    faces = []
+    edges = []
+    for group in groups or []:
+        mesh = getattr(group, "mesh", None)
+        faces.extend(list(getattr(mesh, "faces", []) or []))
+        edges.extend(list(getattr(mesh, "edges", []) or []))
+    total = len(faces)
+    mesh_frames = max(6, min(24, (total + 149) // 150)) \
+        if total else 1
+    can_hide = bool(
+        hide_reference and reference_plane and (
+            reference_plane.get("owner") is not None or
+            reference_plane.get("image") is not None))
+    visibility_frames = 3 if can_hide else 0
+    frames = visibility_frames + mesh_frames
+    reference_label = None
+    if can_hide:
+        reference_label = (reference_plane.get("label")
+                           or "reference image")
+    hidden_label = None
+    layer_state = (lock_reference_layer(scene, reference_plane)
+                   if can_hide else None)
+    layer_note = (
+        " Warning: reference layer '%s' is locked "
+        "during the frame count; do not toggle it. "
+        "It unlocks when the count finishes."
+        % layer_state["label"]) if layer_state else ""
+    start = time.time()
+    checksum = 0.0
+    try:
+     for frame in range(1, frames + 1):
+        if frame <= visibility_frames:
+            if frame == 1:
+                if progress:
+                    progress(
+                        "Indexing frame %d/%d: hiding "
+                        "and locking reference image "
+                        "'%s' (visibility rebuild "
+                        "included in the frame count, "
+                        "%.2f s elapsed)..."
+                        % (frame, frames,
+                           reference_label,
+                           time.time() - start)
+                        + layer_note)
+                hidden_label = hide_reference_image(
+                    reference_plane)
+            elif progress:
+                progress(
+                    "Indexing frame %d/%d: rebuilding "
+                    "the visible scene after hiding "
+                    "reference image '%s' (%.2f s "
+                    "elapsed)..."
+                    % (frame, frames, reference_label,
+                       time.time() - start))
+            if viewport is not None:
+                try:
+                    viewport.update()
+                except Exception:
+                    pass
+                try:
+                    viewport.grab()
+                except Exception:
+                    pass
+            try:
+                QApplication.processEvents()
+            except Exception:
+                pass
+            continue
+        mesh_frame = frame - visibility_frames
+        lo = (mesh_frame - 1) * total // mesh_frames
+        hi = mesh_frame * total // mesh_frames
+        for face in faces[lo:hi]:
+            for attr in ("centroid", "normal"):
+                value = getattr(face, attr, None)
+                try:
+                    point = value() if callable(value) else value
+                    if point is not None:
+                        x = getattr(point, "x", 0.0)
+                        checksum += x() if callable(x) else float(x)
+                except Exception:
+                    pass
+            try:
+                area = getattr(face, "area", 0.0)
+                checksum += area() if callable(area) else float(area or 0.0)
+            except Exception:
+                pass
+        elo = (mesh_frame - 1) * len(edges) // mesh_frames
+        ehi = mesh_frame * len(edges) // mesh_frames
+        for edge in edges[elo:ehi]:
+            for attr in ("vertices", "loop"):
+                value = getattr(edge, attr, None)
+                try:
+                    items = value() if callable(value) else value
+                    checksum += len(list(items or [])) * 1e-9
+                except Exception:
+                    pass
+        if viewport is not None:
+            try:
+                viewport.update()
+            except Exception:
+                pass
+            if mesh_frame in (1, mesh_frames):
+                try:
+                    viewport.grab()
+                except Exception:
+                    pass
+        if progress:
+            progress(
+                "Indexing frame %d/%d: warming the "
+                "inference cache (faces %d-%d of %d, "
+                "%.2f s elapsed)..."
+                % (frame, frames, lo + 1 if hi else 0,
+                   hi, total, time.time() - start))
+        try:
+            QApplication.processEvents()
+        except Exception:
+            pass
+    finally:
+        unlocked_label = unlock_reference_layer(layer_state)
+    return {"frames": frames,
+            "layer_label": (layer_state or {}).get("label"),
+            "layer_unlocked": unlocked_label,
+            "mesh_frames": mesh_frames,
+            "visibility_frames": visibility_frames,
+            "hidden_label": hidden_label,
+            "faces": total,
+            "edges": len(edges),
+            "seconds": time.time() - start,
+            "checksum": checksum}
+
+def _paint_inserted_faces(output, before, faces, returned=None):
+    """Paint faces a bulk call made, colour per face.
+
+    ``returned`` is whatever the bulk call gave back; a
+    list of faces aligned with ``faces`` is painted
+    directly, otherwise the new tail of output.faces is
+    painted in order (a split quad paints its pieces
+    with the same colour by repeating the last colour
+    only when pieces outnumber inputs at the tail).
+    """
+    colours = []
+    for _points, face_colour in faces:
+        if face_colour is None:
+            colours.append(None)
+        else:
+            colours.append(tuple(
+                float(channel)
+                for channel in face_colour[:3]))
+    made = []
+    if isinstance(returned, (list, tuple)) and returned:
+        made = [face for face in returned
+                if face is not None
+                and hasattr(face, "attrs")]
+    if not made:
+        try:
+            made = list(output.faces[before:])
+        except Exception:
+            made = []
+    for index, face in enumerate(made):
+        colour = colours[min(index, len(colours) - 1)] \
+            if colours else None
+        if colour is None:
+            continue
+        try:
+            face.attrs["color"] = colour
+        except Exception:
+            pass
+    return len(made)
+
+
+def _insert_faces(output, faces):
+    """Insert (points, colour) faces into a Mesh.
+
+    Console-confirmed host Mesh methods include
+    add_faces_welded, add_faces_bulk and bulk_weld,
+    but their exact signatures are not documented, so
+    each is tried defensively with the corner lists
+    (one shared QVector3D per welded vertex) and only
+    while nothing has been inserted yet - a failed
+    attempt that added no faces falls through to the
+    next, and per-face add_face is the final fallback.
+    Face attrs carry colour only; the host exposes no
+    smooth-shading face attribute. Returns the name of
+    the insertion path that actually inserted.
+    """
+    if not faces:
+        return "none"
+    vector_cache = {}
+    corner_lists = []
+    for points, _face_colour in faces:
+        corners = []
+        for point in points:
+            vector = vector_cache.get(point)
+            if vector is None:
+                vector = QVector3D(*point)
+                vector_cache[point] = vector
+            corners.append(vector)
+        corner_lists.append(corners)
+    try:
+        before = len(output.faces)
+    except Exception:
+        before = 0
+    for method_name in ("add_faces_welded",
+                        "add_faces_bulk"):
+        method = getattr(output, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            returned = method(corner_lists)
+        except Exception:
+            returned = None
+            try:
+                if len(output.faces) > before:
+                    # Partial insertion: paint what was
+                    # made and finish the rest per face
+                    # below instead of duplicating.
+                    made = _paint_inserted_faces(
+                        output, before, faces)
+                    rest = faces[made:]
+                    if rest:
+                        _insert_faces_per_face(
+                            output, rest)
+                    return method_name + "+add_face"
+            except Exception:
+                pass
+            continue
+        try:
+            added = len(output.faces) - before
+        except Exception:
+            added = 0
+        if added >= len(faces):
+            _paint_inserted_faces(
+                output, before, faces, returned)
+            return method_name
+        if added > 0:
+            made = _paint_inserted_faces(
+                output, before, faces, returned)
+            rest = faces[made:]
+            if rest:
+                _insert_faces_per_face(output, rest)
+            return method_name + "+add_face"
+        # Added nothing: try the next bulk method.
+    _insert_faces_per_face(output, faces, corner_lists)
+    # Weld coincident vertices in bulk when the host
+    # offers it; harmless if it needs other arguments.
+    bulk_weld = getattr(output, "bulk_weld", None)
+    if callable(bulk_weld):
+        try:
+            bulk_weld()
+            return "add_face+bulk_weld"
+        except Exception:
+            pass
+    return "add_face"
+
+
+def _insert_faces_per_face(output, faces,
+                           corner_lists=None):
+    """Per-face insertion fallback, painting each face."""
+    if corner_lists is None:
+        vector_cache = {}
+        corner_lists = []
+        for points, _face_colour in faces:
+            corners = []
+            for point in points:
+                vector = vector_cache.get(point)
+                if vector is None:
+                    vector = QVector3D(*point)
+                    vector_cache[point] = vector
+                corners.append(vector)
+            corner_lists.append(corners)
+    for (points, face_colour), corners in zip(
+            faces, corner_lists):
+        try:
+            before = len(output.faces)
+        except Exception:
+            before = 0
+        face = output.add_face(corners)
+        if face_colour is None:
+            continue
+        painted = []
+        try:
+            made_count = len(output.faces) - before
+            if made_count == 1:
+                painted = [output.faces[-1]]
+            elif made_count > 1:
+                painted = list(output.faces[before:])
+        except Exception:
+            painted = []
+        if face is not None and all(
+                face is not other for other in painted):
+            painted.append(face)
+        if not painted and output.faces:
+            painted = [output.faces[-1]]
+        colour_tuple = tuple(
+            float(channel)
+            for channel in face_colour[:3])
+        for made in painted:
+            try:
+                made.attrs["color"] = colour_tuple
+            except Exception:
+                pass
+
 
 # ---------------------------------------------------------------- panel
 
@@ -5274,6 +6482,8 @@ class ImageToGeometryPanel(QWidget):
         self._plane = None
         self._name_hint = None
         self._last_result = None
+        self._reference_plane = None
+        self._hidden_reference = None
         layout = QVBoxLayout(self)
 
         self.choose_button = QPushButton("Choose image")
@@ -5286,7 +6496,6 @@ class ImageToGeometryPanel(QWidget):
         self.path_label = QLabel("No image chosen.")
         self.path_label.setWordWrap(True)
         layout.addWidget(self.path_label)
-
         form = QFormLayout()
         self.resolution = QSpinBox()
         self.resolution.setRange(2, 1600)
@@ -5309,6 +6518,10 @@ class ImageToGeometryPanel(QWidget):
         self.height_scale.setDecimals(2)
         self.height_scale.setSingleStep(0.01)
         self.height_scale.setValue(0.10)
+        self.height_scale.setToolTip(
+            "Relief depth on each side of the Midlevel. "
+            "0.10 by default, the gentler relief; raise "
+            "it for a deeper relief.")
         form.addRow("Height scale", self.height_scale)
         self.base_thickness = QDoubleSpinBox()
         self.base_thickness.setRange(0.0, 10000.0)
@@ -5332,39 +6545,68 @@ class ImageToGeometryPanel(QWidget):
         form.addRow("Midlevel", self.midlevel)
         self.transition = QComboBox()
         self.transition.addItem("Steps (terraces)", "steps")
-        self.transition.addItem("TIN (spatial grid)", "tin")
-        self.transition.addItem("Loop to loop", "loops")
+        self.transition.addItem(
+            "TIN (error-decimated)", "tin")
         self.transition.addItem(
             "Contour curves", "contours")
         self.transition.setToolTip(
             "Steps keeps each colour band as a flat "
-            "terrace. TIN reads the image on a regular "
-            "spatial grid: every node is a vertex at "
-            "the displaced height of its brightness "
-            "and each cell is two triangles on the "
-            "same diagonal. Loop to loop collapses "
-            "every grid cell loop to its centre point "
-            "at the cell height (fixed 50% inset, no "
-            "flat seam) and joins each apex to its "
-            "neighbours. Contour curves skins the "
-            "band between successive iso-brightness "
-            "contour loops at the chosen number of "
-            "levels, rising curve by curve.")
+            "terrace. TIN is an error-decimated "
+            "continuous triangulation: triangles stay "
+            "large where the height field is smooth and "
+            "shrink only where it bends, vertices "
+            "shared, within the Face budget (16,000 by default). "
+            "Contour curves displaces one uniform quad "
+            "grid the way Blender's Displace modifier "
+            "does, the field quantized to the chosen "
+            "levels first.")
         form.addRow("Displacement transition",
                     self.transition)
         self.grid_cells = QSpinBox()
-        self.grid_cells.setRange(2, 400)
+        self.grid_cells.setRange(2, 1600)
         self.grid_cells.setSingleStep(4)
-        self.grid_cells.setValue(300)
+        self.grid_cells.setValue(800)
         self.grid_cells.setToolTip(
-            "Grid cells across the image width in TIN, "
-            "Loop to loop and Contour curves modes, "
-            "300 by default. More cells follow the "
-            "gradient closer "
-            "and make more faces.")
+            "Detail across the image width, 800 by "
+            "default. For TIN it sets the candidate "
+            "grid the error decimation reads; for "
+            "Contour curves the requested quad cells. "
+            "Either way the result is held to the "
+            "Face budget (walls and base included) "
+            "in one group holding one mesh. Smaller "
+            "cells need this value and Face budget "
+            "raised together: the grid asks for "
+            "density, the budget caps inserted faces. "
+            "selected after creation so it moves as a "
+            "whole; the status line reports triangles "
+            "and shared vertices.")
         self.grid_cells.setEnabled(False)
-        form.addRow("TIN / loop / contour grid cells",
+        form.addRow("TIN detail / contour grid cells",
                     self.grid_cells)
+        self.face_budget = QSpinBox()
+        self.face_budget.setRange(500, 64000)
+        self.face_budget.setSingleStep(100)
+        self.face_budget.setValue(16000)
+        self.face_budget.setToolTip(
+            "Maximum inserted faces in TIN and Contour "
+            "curves, walls and base included. 16,000 by "
+            "default, up to 64,000. To make grid cells smaller, "
+            "raise this together with TIN detail / "
+            "contour grid cells: raising only the grid "
+            "changes nothing once this budget binds, "
+            "and raising only the budget adds no detail "
+            "the grid did not ask for. A larger budget "
+            "makes the first-start cache rebuild "
+            "costlier; the announced frame count "
+            "pays it before the first gesture, and "
+            "later moves run fluid. For cells one "
+            "quarter of the linear size of a "
+            "400-grid / 4,000-budget result, set "
+            "grid 1600 and Face budget 64000: "
+            "four times the cells per axis needs "
+            "sixteen times the faces.")
+        self.face_budget.setEnabled(False)
+        form.addRow("Face budget", self.face_budget)
         self.contour_levels = QSpinBox()
         self.contour_levels.setRange(1, 64)
         self.contour_levels.setSingleStep(1)
@@ -5377,6 +6619,28 @@ class ImageToGeometryPanel(QWidget):
         self.contour_levels.setEnabled(False)
         form.addRow("Contour levels",
                     self.contour_levels)
+        self.contrast = QDoubleSpinBox()
+        self.contrast.setRange(0.0, 3.0)
+        self.contrast.setDecimals(2)
+        self.contrast.setSingleStep(0.10)
+        self.contrast.setValue(1.00)
+        self.contrast.setToolTip(
+            "Contrast of the spatial relief. 1.00 "
+            "stretches brightness between its 2nd and "
+            "98th percentiles with a gamma lift and "
+            "lifts face colours by a square-root curve "
+            "so dark subjects stay readable; toward "
+            "2.00 the black ground and specular "
+            "highlights clip harder, the colour floor "
+            "is gone and the subject tones spread "
+            "widest; 3.00 is the original contrast - "
+            "exact sampled face colours, no lightening, "
+            "no colour averaging or quantization. Even "
+            "then the viewport lights each face by its "
+            "angle, so inclined faces read darker or "
+            "lighter than the photograph.")
+        self.contrast.setEnabled(False)
+        form.addRow("Contrast", self.contrast)
         self.transition.currentIndexChanged.connect(
             lambda _i: self._sync_transition_controls())
         self.threshold = QDoubleSpinBox()
@@ -5397,7 +6661,12 @@ class ImageToGeometryPanel(QWidget):
         self.simplify.setDecimals(1)
         self.simplify.setSingleStep(0.1)
         self.simplify.setValue(0.5)
-        form.addRow("Loop simplify", self.simplify)
+        self.simplify.setToolTip(
+            "Thins the calculated boundary points in "
+            "Steps mode, removing collinear points "
+            "and leaving curves as chords within the "
+            "tolerance.")
+        form.addRow("Boundary simplify", self.simplify)
         layout.addLayout(form)
 
         self.displacement = QCheckBox(
@@ -5434,6 +6703,49 @@ class ImageToGeometryPanel(QWidget):
             "Place on selected image plane")
         self.place_on_plane.setChecked(True)
         layout.addWidget(self.place_on_plane)
+        self.hide_reference = QCheckBox(
+            "Hide reference image after creation")
+        self.hide_reference.setChecked(True)
+        self.hide_reference.setToolTip(
+            "Moving a large reference image plane can "
+            "freeze the host while it redraws the "
+            "texture and re-runs inference over it, "
+            "and changing its visibility can freeze "
+            "it while the visible scene rebuilds. "
+            "With this on (the default), the selected "
+            "image plane is hidden and locked inside "
+            "the announced indexing wait after "
+            "creation: the frame count includes "
+            "dedicated visibility-rebuild frames, so "
+            "the toggle and the rebuild are paid "
+            "there instead of on the first gesture. "
+            "The geometry is independent of the "
+            "plane. Show it again with the Show "
+            "reference image button below, which "
+            "unhides, unlocks and selects it inside "
+            "announced frames; it can be moved once "
+            "those frames finish. Untick to keep "
+            "the reference visible beside the "
+            "result.")
+        layout.addWidget(self.hide_reference)
+        self.show_reference_button = QPushButton(
+            "Show reference image")
+        self.show_reference_button.setToolTip(
+            "Bring back the reference image hidden "
+            "after creation: unhide and unlock it "
+            "inside an announced frame count, so the "
+            "visibility rebuild and texture warm-up "
+            "are paid there instead of freezing on "
+            "the first drag, then select it. The "
+            "image can be moved once those frames "
+            "finish and the status says so.")
+        self.show_reference_button.clicked.connect(
+            self._show_reference)
+        layout.addWidget(self.show_reference_button)
+        self.layer_warning = QLabel("")
+        self.layer_warning.setWordWrap(True)
+        self.layer_warning.setVisible(False)
+        layout.addWidget(self.layer_warning)
 
         self.create_button = QPushButton("Create geometry")
         self.create_button.clicked.connect(self._create)
@@ -5455,9 +6767,13 @@ class ImageToGeometryPanel(QWidget):
         mode = self.transition.currentData()
         on = self.displacement.isChecked()
         self.grid_cells.setEnabled(
-            on and mode in ("tin", "loops", "contours"))
+            on and mode in ("tin", "contours"))
+        self.face_budget.setEnabled(
+            on and mode in ("tin", "contours"))
         self.contour_levels.setEnabled(
             on and mode == "contours")
+        self.contrast.setEnabled(
+            on and mode in ("tin", "contours"))
 
     def _scene(self):
         app = self._app
@@ -5495,6 +6811,8 @@ class ImageToGeometryPanel(QWidget):
                 plane = detect_selected_plane(
                     scene, exclude=self._last_result)
             self._plane = plane
+            if plane is not None:
+                self._reference_plane = plane
             self._name_hint = None
             image = None
             if plane is not None and plane.get("path"):
@@ -5531,6 +6849,86 @@ class ImageToGeometryPanel(QWidget):
             traceback.print_exc()
             QMessageBox.warning(self, PLUGIN_NAME, str(exc))
 
+    def _show_reference(self):
+        try:
+            scene = self._scene()
+            plane = (self._hidden_reference
+                     or self._reference_plane
+                     or self._plane)
+            if plane is None and scene is not None:
+                plane = find_hidden_reference(scene)
+            if plane is None:
+                self.status.setText(
+                    "No hidden reference image to "
+                    "show: create geometry on a "
+                    "selected image plane first, or "
+                    "the reference is already visible.")
+                return
+            def _progress(message):
+                self.status.setText(message)
+                if "locked during the frame count" in message:
+                    self.layer_warning.setText(
+                        "Warning: the reference image "
+                        "layer is locked during the "
+                        "frame count. Do not toggle "
+                        "it; it unlocks when the "
+                        "count finishes.")
+                    self.layer_warning.setVisible(True)
+                try:
+                    QApplication.processEvents()
+                except Exception:
+                    pass
+            viewport = None
+            try:
+                viewport = getattr(self._app, "viewport", None)
+                if callable(viewport):
+                    viewport = viewport()
+            except Exception:
+                viewport = None
+            self.show_reference_button.setEnabled(False)
+            self.hide_reference.setEnabled(False)
+            try:
+                result = show_reference_with_frames(
+                    scene, plane, progress=_progress,
+                    viewport=viewport)
+            finally:
+                self.show_reference_button.setEnabled(True)
+                self.hide_reference.setEnabled(True)
+                if self.layer_warning.isVisible():
+                    self.layer_warning.setText(
+                        "Reference image layer "
+                        "unlocked: the frame count "
+                        "finished.")
+            if result.get("shown_label"):
+                self._hidden_reference = None
+                self._reference_plane = plane
+                self._plane = plane
+                selected_note = (
+                    " It is selected."
+                    if result.get("selected") else
+                    " Select it in the viewport "
+                    "before moving.")
+                self.status.setText(
+                    "Reference image '%s' shown and "
+                    "unlocked in %d frames, %.2f s.%s "
+                    "You can move it now: the "
+                    "visibility rebuild and texture "
+                    "warm-up were paid inside the "
+                    "frame count, so the first drag "
+                    "should not freeze."
+                    % (result["shown_label"],
+                       result["frames"],
+                       result["seconds"],
+                       selected_note))
+            else:
+                self.status.setText(
+                    "Could not show the reference "
+                    "image: its group is no longer "
+                    "in the scene.")
+        except Exception as exc:
+            traceback.print_exc()
+            QMessageBox.warning(self, PLUGIN_NAME, str(exc))
+
     def _create(self):
         try:
             source = self._image or self._path
@@ -5548,7 +6946,21 @@ class ImageToGeometryPanel(QWidget):
                 if plane is None:
                     plane = detect_selected_plane(
                         scene, exclude=self._last_result)
-            results, count, loop_count = create_geometry(
+            def _progress(message):
+                self.status.setText(message)
+                if "locked during the frame count" in message:
+                    self.layer_warning.setText(
+                        "Warning: the reference image "
+                        "layer is locked during the "
+                        "frame count. Do not toggle "
+                        "it; it unlocks when the "
+                        "count finishes.")
+                    self.layer_warning.setVisible(True)
+                try:
+                    QApplication.processEvents()
+                except Exception:
+                    pass
+            results, count, loop_count, info = create_geometry(
                 scene, source, self.resolution.value(),
                 self.width.value(), self.height_scale.value(),
                 self.base_thickness.value(),
@@ -5564,17 +6976,60 @@ class ImageToGeometryPanel(QWidget):
                 midlevel=self.midlevel.value(),
                 transition=self.transition.currentData(),
                 grid_cells=self.grid_cells.value(),
-                contour_levels=self.contour_levels.value())
+                contour_levels=self.contour_levels.value(),
+                contrast=self.contrast.value(),
+                face_budget=self.face_budget.value(),
+                progress=_progress)
             self._last_result = results
-            elapsed = time.time() - start
+            viewport = None
             try:
                 viewport = getattr(self._app, "viewport", None)
                 if callable(viewport):
                     viewport = viewport()
-                if viewport is not None:
-                    viewport.update()
             except Exception:
-                pass
+                viewport = None
+            # Hiding the reference happens inside the
+            # announced indexing frames, never before
+            # them: the visibility toggle and the
+            # visible-scene rebuild it triggers are
+            # counted in the frame total.
+            if plane is not None:
+                self._reference_plane = plane
+            self.show_reference_button.setEnabled(False)
+            self.hide_reference.setEnabled(False)
+            try:
+                indexing = warm_up_indexing(
+                    results, progress=_progress,
+                    viewport=viewport,
+                    reference_plane=plane,
+                    hide_reference=(
+                        plane is not None and
+                        self.hide_reference.isChecked()),
+                    scene=scene)
+            finally:
+                self.show_reference_button.setEnabled(True)
+                self.hide_reference.setEnabled(True)
+                if self.layer_warning.isVisible():
+                    self.layer_warning.setText(
+                        "Reference image layer "
+                        "unlocked: the frame count "
+                        "finished.")
+            reference_note = ""
+            if indexing.get("hidden_label"):
+                self._hidden_reference = plane
+                reference_note = (
+                    " Reference image '%s' hidden "
+                    "and locked inside the indexing "
+                    "frames, so moving the geometry "
+                    "does not redraw its texture; "
+                    "bring it back with Show "
+                    "reference image, and move it "
+                    "once those frames finish. The "
+                    "reference layer was locked "
+                    "during the count and is "
+                    "unlocked now."
+                    % indexing["hidden_label"])
+            elapsed = time.time() - start
             where = ("on the selected image plane"
                      if plane is not None
                      else "on the XY plane")
@@ -5582,11 +7037,62 @@ class ImageToGeometryPanel(QWidget):
                 created = results[0].name
             else:
                 created = "%d groups" % len(results)
+            sharp = ""
+            if info and "tin_triangles" in info:
+                sharp = (
+                    " Error-decimated TIN: %d triangles, "
+                    "%d shared vertices, one group, "
+                    "one mesh, selected, contrast "
+                    "%.2f, field error %.3f, insertion "
+                    "%s."
+                    % (info["tin_triangles"],
+                       info["tin_vertices"],
+                       info["contrast"],
+                       info["field_rmse"],
+                       info.get("insertion",
+                                "add_face")))
+            elif info:
+                sharp = (
+                    " Uniform %d x %d quad displace in "
+                    "one group, one mesh, selected, "
+                    "contrast %.2f, insertion %s."
+                    % (info["blender_grid_x"],
+                       info["blender_grid_y"],
+                       info["contrast"],
+                       info.get("insertion",
+                                "add_face")))
+            phases = ""
+            if info and "phase_sample_seconds" in info:
+                phases = (
+                    " Phases: sample %.2f s, "
+                    "decimate/build %.2f s, insert "
+                    "%.2f s."
+                    % (info["phase_sample_seconds"],
+                       info.get("phase_build_seconds",
+                                0.0),
+                       info.get("phase_insert_seconds",
+                                0.0)))
+            if indexing.get("visibility_frames"):
+                indexing_note = (
+                    "Indexing done: %d frames "
+                    "(%d visibility rebuild + %d "
+                    "mesh), %.2f s."
+                    % (indexing["frames"],
+                       indexing["visibility_frames"],
+                       indexing["mesh_frames"],
+                       indexing["seconds"]))
+            else:
+                indexing_note = (
+                    "Indexing done: %d frames, "
+                    "%.2f s."
+                    % (indexing["frames"],
+                       indexing["seconds"]))
             self.status.setText(
-                "Created %s with %d closed loops, "
-                "%d faces %s in %.1f s."
+                "Created %s with %d cells, "
+                "%d faces %s in %.1f s.%s%s%s %s"
                 % (created, loop_count, count,
-                   where, elapsed))
+                   where, elapsed, sharp, phases,
+                   reference_note, indexing_note))
         except Exception as exc:
             traceback.print_exc()
             QMessageBox.warning(self, PLUGIN_NAME, str(exc))
